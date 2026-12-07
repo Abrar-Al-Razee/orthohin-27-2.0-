@@ -35,6 +35,7 @@ import {
   Phone,
   Pin,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCcw,
   Save,
@@ -47,6 +48,7 @@ import {
   Square,
   Sun,
   Trash2,
+  Undo2,
   Upload,
   UserPlus,
   Users,
@@ -112,6 +114,7 @@ import {
   SITE_LOGO_SRC,
   verifyAdminPasscode,
 } from '../utils/storage';
+import { formatEditTimestamp, formatRelativeTime } from '../utils/formatTime';
 import {
   downloadOrderInvoiceHtml,
   downloadOrderInvoicePng,
@@ -350,6 +353,68 @@ Orthohin '27 Admin Panel`,
   },
 ];
 
+interface UndoEntry {
+  state: PortalState;
+  label: string;
+  timestamp: number;
+}
+
+const MAX_UNDO_STEPS = 25;
+
+function clonePortalState(s: PortalState): PortalState {
+  // Shallow-clone arrays and item wrappers so immutable base64 strings stay shared by reference
+  return {
+    ...s,
+    gallery: (s.gallery || []).map((g) => ({ ...g })),
+    batchmates: (s.batchmates || []).map((b) => ({ ...b })),
+    orders: (s.orders || []).map((o) => ({ ...o })),
+    publicOrders: (s.publicOrders || []).map((o) => ({ ...o })),
+    notices: (s.notices || []).map((n) => ({ ...n })),
+    adminTeam: (s.adminTeam || []).map((m) => ({ ...m })),
+    activityLog: (s.activityLog || []).slice(0, 100),
+    hoodieConfig: {
+      ...s.hoodieConfig,
+      specs: [...(s.hoodieConfig?.specs || [])],
+    },
+    siteConfig: {
+      ...s.siteConfig,
+      sections: s.siteConfig?.sections ? { ...s.siteConfig.sections } : undefined,
+      kpis: (s.siteConfig?.kpis || []).map((k) => ({ ...k })),
+      timeline: (s.siteConfig?.timeline || []).map((t) => ({ ...t })),
+    },
+  };
+}
+
+function describeStateDiff(prev: PortalState, next: PortalState): string {
+  if (prev.orders !== next.orders) {
+    if (next.orders.length > prev.orders.length) return 'Add order';
+    if (next.orders.length < prev.orders.length) return 'Delete order';
+    return 'Edit hoodie order';
+  }
+  if (prev.batchmates !== next.batchmates) {
+    if (next.batchmates.length > prev.batchmates.length) return 'Add batchmate';
+    if (next.batchmates.length < prev.batchmates.length) return 'Delete batchmate';
+    return 'Edit batchmate';
+  }
+  if (prev.gallery !== next.gallery) {
+    if (next.gallery.length > prev.gallery.length) return 'Add gallery item';
+    if (next.gallery.length < prev.gallery.length) return 'Delete gallery item';
+    return 'Edit gallery';
+  }
+  if (prev.notices !== next.notices) {
+    if (next.notices.length > prev.notices.length) return 'Add notice';
+    if (next.notices.length < prev.notices.length) return 'Delete notice';
+    return 'Edit notice';
+  }
+  if ((prev.adminTeam || []) !== (next.adminTeam || [])) {
+    return 'Edit admin team';
+  }
+  if (prev.hoodieConfig !== next.hoodieConfig) return 'Edit hoodie settings';
+  if (prev.profile !== next.profile) return 'Update lead photo';
+  if (prev.siteConfig !== next.siteConfig) return 'Edit site content';
+  return 'Update portal';
+}
+
 function broadcastLiveSync() {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -372,13 +437,53 @@ export function AdminModal({
   authUser,
   isFirebaseAdmin,
   onClose,
-  onUpdateState,
+  onUpdateState: rawOnUpdateState,
   onRefreshData,
   onOpenRegister,
   onToast,
 }: AdminModalProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [authorizedAdmin, setAuthorizedAdmin] = useState('');
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<UndoEntry[]>([]);
+  const [isUndoRedoing, setIsUndoRedoing] = useState(false);
+  const stateRef = useRef<PortalState>(state);
+  stateRef.current = state;
+  const isUndoingRef = useRef(false);
+  const lastSnapMetaRef = useRef<{ label: string; at: number }>({ label: '', at: 0 });
+
+  const pushUndoSnapshot = useCallback(
+    (prevState: PortalState, label: string, forceNew = false) => {
+      if (isUndoingRef.current) return;
+      const now = Date.now();
+      if (
+        !forceNew &&
+        lastSnapMetaRef.current.label === label &&
+        now - lastSnapMetaRef.current.at < 1200
+      ) {
+        lastSnapMetaRef.current.at = now;
+        return;
+      }
+      lastSnapMetaRef.current = { label, at: now };
+      const snap = clonePortalState(prevState);
+      setUndoStack((prev) => {
+        const next = [...prev, { state: snap, label, timestamp: now }];
+        return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
+      });
+      setRedoStack([]);
+    },
+    []
+  );
+
+  const onUpdateState = useCallback(
+    (next: PortalState) => {
+      const prev = stateRef.current;
+      const label = describeStateDiff(prev, next);
+      pushUndoSnapshot(prev, label, false);
+      rawOnUpdateState(next);
+    },
+    [pushUndoSnapshot, rawOnUpdateState]
+  );
   const [emailInput, setEmailInput] = useState(() =>
     authUser?.email && isAuthorizedAdminEmail(authUser.email) ? authUser.email.toLowerCase() : ''
   );
@@ -481,6 +586,7 @@ export function AdminModal({
   const [profileUrlInput, setProfileUrlInput] = useState(state.profile);
   const [newPassword, setNewPassword] = useState('');
   const [logSearch, setLogSearch] = useState('');
+  const [logCategoryFilter, setLogCategoryFilter] = useState<'all' | 'user_edits' | 'undo'>('all');
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
 
@@ -513,6 +619,7 @@ export function AdminModal({
   const newBmPhotoInputRef = useRef<HTMLInputElement>(null);
   const newTeamPhotoInputRef = useRef<HTMLInputElement>(null);
   const editTeamPhotoInputRef = useRef<HTMLInputElement>(null);
+  const orderPhotoInputRef = useRef<HTMLInputElement>(null);
   const importBackupInputRef = useRef<HTMLInputElement>(null);
 
   // Live auto-save timers & pending buffers
@@ -693,6 +800,7 @@ export function AdminModal({
         contact: order.contact.trim(),
         email: (order.email || '').trim(),
         paymentStatus: order.paymentStatus === 'Paid' ? 'Paid' : 'Due',
+        photo: order.photo ?? '',
       });
       broadcastLiveSync();
       setLiveSyncStatus('saved');
@@ -731,6 +839,137 @@ export function AdminModal({
     }
     await Promise.all(tasks);
   }, [flushSettings, flushBatchmate, flushGalleryItem, flushNotice, flushOrder]);
+
+  const cancelAllPendingAutoSaves = useCallback(() => {
+    if (settingsTimerRef.current) {
+      window.clearTimeout(settingsTimerRef.current);
+      settingsTimerRef.current = null;
+    }
+    pendingSettingsRef.current = null;
+    for (const id of Object.keys(bmTimersRef.current)) {
+      window.clearTimeout(bmTimersRef.current[id]);
+    }
+    bmTimersRef.current = {};
+    pendingBatchmatesRef.current = {};
+    for (const id of Object.keys(galleryTimersRef.current)) {
+      window.clearTimeout(galleryTimersRef.current[id]);
+    }
+    galleryTimersRef.current = {};
+    pendingGalleryRef.current = {};
+    for (const id of Object.keys(noticeTimersRef.current)) {
+      window.clearTimeout(noticeTimersRef.current[id]);
+    }
+    noticeTimersRef.current = {};
+    pendingNoticesRef.current = {};
+    for (const id of Object.keys(orderTimersRef.current)) {
+      window.clearTimeout(orderTimersRef.current[id]);
+    }
+    orderTimersRef.current = {};
+    pendingOrdersRef.current = {};
+  }, []);
+
+  const handleUndo = useCallback(async () => {
+    if (isUndoRedoing || undoStack.length === 0) return;
+    const target = undoStack[undoStack.length - 1];
+    const currentSnap = clonePortalState(stateRef.current);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => {
+      const next = [...prev, { state: currentSnap, label: target.label, timestamp: Date.now() }];
+      return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
+    });
+
+    cancelAllPendingAutoSaves();
+    setEditingOrderId(null);
+    setOrderDraft(null);
+    setEditingNoticeId(null);
+    setNoticeDraft(null);
+    setEditingBmId(null);
+    setEditingTeamId(null);
+    setTeamDraft(null);
+
+    isUndoingRef.current = true;
+    setIsUndoRedoing(true);
+    setLiveSyncStatus('saving');
+    try {
+      rawOnUpdateState(target.state);
+      await syncPortalStateInDb(target.state, true);
+      broadcastLiveSync();
+      void addActivityLogInDb('Undo Change', `Reverted: ${target.label}`).catch(() => {});
+      setLiveSyncStatus('saved');
+      onToast(`Undid: ${target.label}`, 'info');
+    } catch {
+      setLiveSyncStatus('error');
+      onToast('Undo updated locally, but failed to sync to database.', 'error');
+    } finally {
+      isUndoingRef.current = false;
+      setIsUndoRedoing(false);
+    }
+  }, [cancelAllPendingAutoSaves, isUndoRedoing, onToast, rawOnUpdateState, undoStack]);
+
+  const handleRedo = useCallback(async () => {
+    if (isUndoRedoing || redoStack.length === 0) return;
+    const target = redoStack[redoStack.length - 1];
+    const currentSnap = clonePortalState(stateRef.current);
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => {
+      const next = [...prev, { state: currentSnap, label: target.label, timestamp: Date.now() }];
+      return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
+    });
+
+    cancelAllPendingAutoSaves();
+    setEditingOrderId(null);
+    setOrderDraft(null);
+    setEditingNoticeId(null);
+    setNoticeDraft(null);
+    setEditingBmId(null);
+    setEditingTeamId(null);
+    setTeamDraft(null);
+
+    isUndoingRef.current = true;
+    setIsUndoRedoing(true);
+    setLiveSyncStatus('saving');
+    try {
+      rawOnUpdateState(target.state);
+      await syncPortalStateInDb(target.state, true);
+      broadcastLiveSync();
+      void addActivityLogInDb('Redo Change', `Re-applied: ${target.label}`).catch(() => {});
+      setLiveSyncStatus('saved');
+      onToast(`Redid: ${target.label}`, 'info');
+    } catch {
+      setLiveSyncStatus('error');
+      onToast('Redo updated locally, but failed to sync to database.', 'error');
+    } finally {
+      isUndoingRef.current = false;
+      setIsUndoRedoing(false);
+    }
+  }, [cancelAllPendingAutoSaves, isUndoRedoing, onToast, rawOnUpdateState, redoStack]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStack.length > 0 && !isUndoRedoing) {
+          e.preventDefault();
+          void handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (redoStack.length > 0 && !isUndoRedoing) {
+          e.preventDefault();
+          void handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [unlocked, undoStack.length, redoStack.length, isUndoRedoing, handleUndo, handleRedo]);
 
   useEffect(() => {
     return () => {
@@ -1201,13 +1440,78 @@ export function AdminModal({
     return { subject, body, emails, joined, mailtoHref, gmailHref };
   }, [mailRecipients, mailSubject, mailBody, mailAddressField]);
 
+  const adminBmPhotoByRoll = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const bm of state.batchmates || []) {
+      if (bm.photo && bm.roll?.trim()) {
+        map.set(bm.roll.trim().toLowerCase(), bm.photo);
+      }
+    }
+    return map;
+  }, [state.batchmates]);
+
+  const recentRecordEdits = useMemo(() => {
+    const items: Array<{
+      id: string;
+      kind: 'profile' | 'order';
+      title: string;
+      subtitle: string;
+      updatedAt: string;
+      editedBy?: string;
+      summary?: string;
+      editCount?: number;
+      searchTerm: string;
+    }> = [];
+
+    for (const bm of state.batchmates || []) {
+      if (!bm.updatedAt) continue;
+      items.push({
+        id: `bm-${bm.id}`,
+        kind: 'profile',
+        title: bm.name,
+        subtitle: `Roll ${bm.roll} · ${bm.group || 'Batchmate'}`,
+        updatedAt: bm.updatedAt,
+        editedBy: bm.lastEditedBy,
+        summary: bm.lastEditedSummary,
+        editCount: bm.editCount,
+        searchTerm: bm.roll || bm.name,
+      });
+    }
+
+    for (const ord of state.orders || []) {
+      if (!ord.updatedAt) continue;
+      items.push({
+        id: `ord-${ord.id}`,
+        kind: 'order',
+        title: `${ord.customerName} (${ord.id})`,
+        subtitle: `Roll ${ord.roll} · Size ${ord.size} × ${ord.quantity}`,
+        updatedAt: ord.updatedAt,
+        editedBy: ord.lastEditedBy,
+        summary: ord.lastEditedSummary,
+        editCount: ord.editCount,
+        searchTerm: ord.id,
+      });
+    }
+
+    return items
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 8);
+  }, [state.batchmates, state.orders]);
+
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
-    return (state.activityLog || []).filter(
-      (entry) =>
-        !q || entry.action.toLowerCase().includes(q) || entry.detail.toLowerCase().includes(q)
-    );
-  }, [state.activityLog, logSearch]);
+    return (state.activityLog || []).filter((entry) => {
+      const actionLower = (entry.action || '').toLowerCase();
+      const matchesCat =
+        logCategoryFilter === 'all' ||
+        (logCategoryFilter === 'user_edits' &&
+          (actionLower.includes('user edited') || actionLower.includes('edited'))) ||
+        (logCategoryFilter === 'undo' &&
+          (actionLower.includes('undo') || actionLower.includes('redo')));
+      if (!matchesCat) return false;
+      return !q || actionLower.includes(q) || entry.detail.toLowerCase().includes(q);
+    });
+  }, [state.activityLog, logSearch, logCategoryFilter]);
 
   const quickSearchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -1458,6 +1762,7 @@ export function AdminModal({
       createdAt: new Date().toISOString(),
     };
     try {
+      pushUndoSnapshot(state, `Add order ${order.id}`, true);
       await createOrderInDb(order);
       broadcastLiveSync();
       void addActivityLogInDb(
@@ -1532,6 +1837,19 @@ export function AdminModal({
     scheduleOrderAutoSave(nextDraft);
   };
 
+  const handleOrderPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !orderDraft) return;
+    try {
+      const src = await compressImage(file, 1400, MAX_IMAGE_DATA_URL_LENGTH);
+      handleUpdateOrderDraft({ ...orderDraft, photo: src });
+      onToast('Order photo updated.', 'success');
+    } catch {
+      onToast('Could not process order photo.', 'error');
+    }
+    e.target.value = '';
+  };
+
   const handleSaveEditedOrder = async () => {
     if (!orderDraft) return;
     if (!orderDraft.customerName.trim() || !orderDraft.roll.trim() || !orderDraft.contact.trim()) {
@@ -1557,6 +1875,7 @@ export function AdminModal({
     if (selectedOrderIds.length === 0) return;
     setIsSyncing(true);
     try {
+      pushUndoSnapshot(state, `Bulk status (${selectedOrderIds.length} orders → ${status})`, true);
       await Promise.all(selectedOrderIds.map((id) => updateOrderStatusInDb(id, status)));
       broadcastLiveSync();
       void addActivityLogInDb(
@@ -1577,6 +1896,7 @@ export function AdminModal({
     if (selectedOrderIds.length === 0) return;
     setIsSyncing(true);
     try {
+      pushUndoSnapshot(state, `Bulk payment (${selectedOrderIds.length} orders → ${paymentStatus})`, true);
       await Promise.all(
         selectedOrderIds.map((id) => {
           const ord = state.orders.find((o) => o.id === id);
@@ -1602,6 +1922,7 @@ export function AdminModal({
     if (selectedOrderIds.length === 0) return;
     setIsSyncing(true);
     try {
+      pushUndoSnapshot(state, `Delete ${selectedOrderIds.length} order(s)`, true);
       await Promise.all(selectedOrderIds.map((id) => deleteOrderInDb(id)));
       broadcastLiveSync();
       void addActivityLogInDb('Bulk Order Delete', `${selectedOrderIds.length} order(s) removed`);
@@ -1690,6 +2011,7 @@ export function AdminModal({
 
   const handleDeleteOrder = async (orderId: string) => {
     try {
+      pushUndoSnapshot(state, `Delete order ${orderId}`, true);
       await deleteOrderInDb(orderId);
       broadcastLiveSync();
       void addActivityLogInDb('Order Removed', `Order ${orderId} deleted by admin`);
@@ -1773,6 +2095,7 @@ export function AdminModal({
       registeredAt: new Date().toISOString().slice(0, 10),
     };
     try {
+      pushUndoSnapshot(state, `Add batchmate ${member.name}`, true);
       await createBatchmateInDb(member);
       broadcastLiveSync();
       void addActivityLogInDb('Batchmate Added', `${member.name} (Roll ${member.roll}) added by admin`);
@@ -1873,6 +2196,7 @@ export function AdminModal({
   const handleDeleteBatchmate = async (id: string) => {
     const target = state.batchmates.find((b) => b.id === id);
     try {
+      pushUndoSnapshot(state, `Delete batchmate ${target?.name || id}`, true);
       await deleteBatchmateInDb(id);
       broadcastLiveSync();
       void addActivityLogInDb('Batchmate Removed', `${target?.name || id} removed from directory`);
@@ -2026,6 +2350,7 @@ export function AdminModal({
     if (added.length > 0) {
       const merged = [...added, ...state.gallery];
       try {
+        pushUndoSnapshot(state, `Upload ${added.length} gallery photo(s)`, true);
         await reorderGalleryInDb(merged);
         broadcastLiveSync();
         void addActivityLogInDb('Gallery Updated', `${added.length} photo(s) uploaded`);
@@ -2055,6 +2380,7 @@ export function AdminModal({
     };
     const merged = [item, ...state.gallery];
     try {
+      pushUndoSnapshot(state, `Add video "${item.title}"`, true);
       await reorderGalleryInDb(merged);
       broadcastLiveSync();
       void addActivityLogInDb('Video Added', `Video "${item.title}" added to Memory Vault`);
@@ -2077,6 +2403,7 @@ export function AdminModal({
       const idx = state.gallery.findIndex((item) => item.id === replaceTargetId);
       const target = state.gallery[idx];
       if (target) {
+        pushUndoSnapshot(state, `Replace photo "${target.title}"`, true);
         await saveGalleryItemInDb({ ...target, src }, Math.max(0, idx));
         broadcastLiveSync();
         await onRefreshData();
@@ -2141,6 +2468,7 @@ export function AdminModal({
 
   const handleDeleteGallery = async (id: string) => {
     try {
+      pushUndoSnapshot(state, 'Delete gallery item', true);
       await deleteGalleryItemInDb(id);
       broadcastLiveSync();
       void addActivityLogInDb('Gallery Item Removed', `Item ${id} deleted`);
@@ -2253,6 +2581,7 @@ export function AdminModal({
             adminTeam: Array.isArray(parsed.adminTeam) ? parsed.adminTeam : defaults.adminTeam,
           };
           setIsSyncing(true);
+          pushUndoSnapshot(stateRef.current, 'Import JSON backup', true);
           await syncPortalStateInDb(restored, true);
           broadcastLiveSync();
           void addActivityLogInDb('Backup Imported', 'Portal data restored from JSON backup');
@@ -2299,6 +2628,7 @@ export function AdminModal({
       createdAt: new Date().toISOString().slice(0, 10),
     };
     try {
+      pushUndoSnapshot(state, `Add notice "${newNotice.title}"`, true);
       await createNoticeInDb(newNotice);
       broadcastLiveSync();
       void addActivityLogInDb('Notice Published', `${newNotice.category}: ${newNotice.title}`);
@@ -2371,6 +2701,7 @@ export function AdminModal({
 
   const handleDeleteNotice = async (id: string) => {
     try {
+      pushUndoSnapshot(state, 'Delete notice', true);
       await deleteNoticeInDb(id);
       broadcastLiveSync();
       void addActivityLogInDb('Notice Removed', `Notice ${id} deleted`);
@@ -2749,6 +3080,42 @@ export function AdminModal({
           </button>
           {unlocked && (
             <>
+              <div className="inline-flex items-center rounded-lg border border-zinc-300 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 overflow-hidden">
+                <button
+                  type="button"
+                  disabled={undoStack.length === 0 || isUndoRedoing || isSyncing}
+                  onClick={() => void handleUndo()}
+                  title={
+                    undoStack.length > 0
+                      ? `Undo: ${undoStack[undoStack.length - 1].label} (Ctrl+Z)`
+                      : 'Nothing to undo yet'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  <Undo2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                  <span className="hidden sm:inline">Undo</span>
+                  {undoStack.length > 0 && (
+                    <span className="font-mono text-[10px] px-1 rounded bg-rose-600/15 text-rose-700 dark:text-rose-300 tabular-nums">
+                      {undoStack.length}
+                    </span>
+                  )}
+                </button>
+                <span className="w-px h-5 bg-zinc-300 dark:bg-zinc-800" />
+                <button
+                  type="button"
+                  disabled={redoStack.length === 0 || isUndoRedoing || isSyncing}
+                  onClick={() => void handleRedo()}
+                  title={
+                    redoStack.length > 0
+                      ? `Redo: ${redoStack[redoStack.length - 1].label} (Ctrl+Shift+Z)`
+                      : 'Nothing to redo'
+                  }
+                  aria-label="Redo last undone change"
+                  className="inline-flex items-center gap-1 px-2 py-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={isSyncing}
@@ -3291,6 +3658,98 @@ export function AdminModal({
                         </div>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Recent User & Record Edits */}
+                  <div className="p-5 rounded-xl bg-white dark:bg-[#111116] border border-zinc-300 dark:border-zinc-800 shadow-xs dark:shadow-none space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-zinc-950 dark:text-white flex items-center gap-2">
+                          <Clock className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                          Recent User Edits ({recentRecordEdits.length})
+                        </h3>
+                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
+                          Live timestamps whenever signed-in batchmates update their profile card or hoodie order.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLogCategoryFilter('user_edits');
+                          selectTab('security');
+                        }}
+                        className="text-xs font-semibold text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        Open full edit log →
+                      </button>
+                    </div>
+
+                    {recentRecordEdits.length === 0 ? (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 py-3">
+                        No user edits recorded yet. When someone signs in with Google and updates their submitted info, the edit time and changed fields appear right here.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-zinc-200 dark:divide-zinc-800/80">
+                        {recentRecordEdits.map((item) => (
+                          <div
+                            key={item.id}
+                            className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold uppercase ${
+                                    item.kind === 'order'
+                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                      : 'bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300'
+                                  }`}
+                                >
+                                  {item.kind === 'order' ? 'Order' : 'Profile'}
+                                </span>
+                                <span className="font-bold text-zinc-950 dark:text-white truncate">
+                                  {item.title}
+                                </span>
+                                <span className="font-mono text-[11px] text-zinc-500">
+                                  {item.subtitle}
+                                </span>
+                                {item.editCount && item.editCount > 1 && (
+                                  <span className="font-mono text-[10px] text-zinc-500">
+                                    · {item.editCount} edits
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
+                                {item.summary || 'Updated submitted details'}
+                                {item.editedBy ? ` · by ${item.editedBy}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <div className="text-right font-mono text-[10.5px]">
+                                <p className="font-semibold text-zinc-900 dark:text-zinc-200">
+                                  {formatRelativeTime(item.updatedAt)}
+                                </p>
+                                <p className="text-zinc-500">{formatEditTimestamp(item.updatedAt)}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (item.kind === 'order') {
+                                    setOrderSearch(item.searchTerm);
+                                    selectTab('orders');
+                                  } else {
+                                    setBmSearch(item.searchTerm);
+                                    selectTab('batchmates');
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-[11px] font-semibold text-zinc-900 dark:text-white cursor-pointer"
+                              >
+                                View
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -3897,6 +4356,8 @@ export function AdminModal({
                         const isEditing = editingOrderId === order.id && orderDraft;
                         const financials = getOrderFinancials(order);
                         const resolvedEmail = resolveOrderEmail(order);
+                        const orderAvatar =
+                          order.photo || adminBmPhotoByRoll.get(order.roll.trim().toLowerCase());
 
                         return (
                           <div
@@ -3914,6 +4375,20 @@ export function AdminModal({
                                   aria-label={`Select order ${order.id}`}
                                   className="mt-1 accent-rose-600 cursor-pointer"
                                 />
+                                <div className="w-11 h-11 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 flex items-center justify-center shrink-0">
+                                  {orderAvatar ? (
+                                    <img
+                                      src={orderAvatar}
+                                      alt={order.customerName}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                  ) : (
+                                    <span className="text-xs font-extrabold text-rose-700 dark:text-rose-400">
+                                      {getInitials(order.customerName)}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="space-y-1.5 min-w-0">
                                   <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
                                     <span className="font-mono text-rose-700 dark:text-rose-400 select-all">{order.id}</span>
@@ -3952,6 +4427,24 @@ export function AdminModal({
                                     )}
                                     {order.notes && <span>Note: {order.notes}</span>}
                                   </div>
+
+                                  {order.updatedAt && (
+                                    <p className="text-[11px] font-mono text-amber-800 dark:text-amber-300 inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60">
+                                      <Clock className="w-3 h-3 shrink-0" />
+                                      <span>Edited {formatEditTimestamp(order.updatedAt)}</span>
+                                      {order.lastEditedBy && (
+                                        <span className="text-amber-700 dark:text-amber-400">
+                                          by {order.lastEditedBy}
+                                        </span>
+                                      )}
+                                      {order.lastEditedSummary && (
+                                        <span className="font-sans">· {order.lastEditedSummary}</span>
+                                      )}
+                                      {order.editCount && order.editCount > 1 && (
+                                        <span>({order.editCount} edits)</span>
+                                      )}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
@@ -4069,6 +4562,46 @@ export function AdminModal({
 
                             {isEditing && (
                               <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+                                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-3 p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                                  <div className="w-11 h-11 rounded-lg overflow-hidden bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 flex items-center justify-center shrink-0">
+                                    {orderDraft.photo ? (
+                                      <img
+                                        src={orderDraft.photo}
+                                        alt={orderDraft.customerName}
+                                        className="w-full h-full object-cover object-top"
+                                      />
+                                    ) : (
+                                      <span className="text-[11px] font-bold text-zinc-500">
+                                        {getInitials(orderDraft.customerName || 'O27')}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs flex-1 min-w-[140px]">
+                                    <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                      Order Card Photo (up to 3 MB)
+                                    </p>
+                                    <p className="text-[11px] text-zinc-500">
+                                      {orderDraft.photo ? 'Custom photo attached' : 'No custom photo uploaded'}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => orderPhotoInputRef.current?.click()}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-900 dark:text-white cursor-pointer"
+                                  >
+                                    <Camera className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                    {orderDraft.photo ? 'Change Photo' : 'Upload Photo'}
+                                  </button>
+                                  {orderDraft.photo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateOrderDraft({ ...orderDraft, photo: '' })}
+                                      className="px-2 py-1.5 text-xs text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white cursor-pointer"
+                                    >
+                                      Remove
+                                    </button>
+                                  )}
+                                </div>
                                 <input
                                   type="text"
                                   value={orderDraft.customerName}
@@ -5036,6 +5569,24 @@ export function AdminModal({
                                     </span>
                                   )}
                                 </div>
+
+                                {bm.updatedAt && (
+                                  <p className="text-[11px] font-mono text-sky-800 dark:text-sky-300 inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60">
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    <span>Edited {formatEditTimestamp(bm.updatedAt)}</span>
+                                    {bm.lastEditedBy && (
+                                      <span className="text-sky-700 dark:text-sky-400">
+                                        by {bm.lastEditedBy}
+                                      </span>
+                                    )}
+                                    {bm.lastEditedSummary && (
+                                      <span className="font-sans">· {bm.lastEditedSummary}</span>
+                                    )}
+                                    {bm.editCount && bm.editCount > 1 && (
+                                      <span>({bm.editCount} edits)</span>
+                                    )}
+                                  </p>
+                                )}
 
                                 {/* Flip Card Dossier Details */}
                                 {(bm.hobbies ||
@@ -6932,8 +7483,9 @@ export function AdminModal({
                             type="button"
                             disabled={isSyncing || resetConfirmText.trim().toUpperCase() !== 'RESET'}
                             onClick={async () => {
-                              setIsSyncing(true);
+                                setIsSyncing(true);
                               try {
+                                pushUndoSnapshot(state, 'Factory Reset Portal', true);
                                 const defaults = createDefaultState();
                                 await syncPortalStateInDb(defaults, true);
                                 broadcastLiveSync();
@@ -7018,7 +7570,29 @@ export function AdminModal({
                   {/* Activity Log */}
                   <div className="space-y-3 p-4 rounded-xl bg-white dark:bg-[#111116] border border-zinc-300 dark:border-zinc-800 shadow-xs dark:shadow-none">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-zinc-950 dark:text-white">Recent Activity Log</h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-zinc-950 dark:text-white">Recent Activity Log</h3>
+                        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 text-[11px]">
+                          {([
+                            { id: 'all', label: 'All' },
+                            { id: 'user_edits', label: 'User Edits' },
+                            { id: 'undo', label: 'Undo / Redo' },
+                          ] as const).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setLogCategoryFilter(tab.id)}
+                              className={`px-2 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                                logCategoryFilter === tab.id
+                                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <input
                         type="text"
                         value={logSearch}
@@ -7027,21 +7601,49 @@ export function AdminModal({
                         className="px-3 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 text-xs text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
                       />
                     </div>
-                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                      {filteredLogs.map((entry) => (
-                        <div
-                          key={entry.id}
-                          className="flex items-start justify-between gap-3 text-xs py-1.5 border-b border-zinc-200 dark:border-zinc-800/70 last:border-0"
-                        >
-                          <div>
-                            <span className="font-semibold text-zinc-900 dark:text-zinc-200">{entry.action}</span>
-                            <span className="text-zinc-600 dark:text-zinc-400"> — {entry.detail}</span>
-                          </div>
-                          <span className="font-mono text-[10px] text-zinc-500 shrink-0">
-                            {new Date(entry.timestamp).toLocaleString()}
-                          </span>
-                        </div>
-                      ))}
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {filteredLogs.length === 0 ? (
+                        <p className="text-xs text-zinc-500 py-3 text-center">
+                          No matching activity entries yet.
+                        </p>
+                      ) : (
+                        filteredLogs.map((entry) => {
+                          const isUserEdit = entry.action.toLowerCase().includes('user edited');
+                          const isUndoRedo =
+                            entry.action.toLowerCase().includes('undo') ||
+                            entry.action.toLowerCase().includes('redo');
+                          return (
+                            <div
+                              key={entry.id}
+                              className={`flex items-start justify-between gap-3 text-xs py-2 px-2 rounded-lg border-b border-zinc-200 dark:border-zinc-800/70 last:border-0 ${
+                                isUserEdit
+                                  ? 'bg-amber-50/70 dark:bg-amber-950/25'
+                                  : isUndoRedo
+                                    ? 'bg-sky-50/70 dark:bg-sky-950/25'
+                                    : ''
+                              }`}
+                            >
+                              <div>
+                                <span
+                                  className={`font-semibold ${
+                                    isUserEdit
+                                      ? 'text-amber-900 dark:text-amber-300'
+                                      : isUndoRedo
+                                        ? 'text-sky-900 dark:text-sky-300'
+                                        : 'text-zinc-900 dark:text-zinc-200'
+                                  }`}
+                                >
+                                  {entry.action}
+                                </span>
+                                <span className="text-zinc-600 dark:text-zinc-400"> — {entry.detail}</span>
+                              </div>
+                              <span className="font-mono text-[10px] text-zinc-500 shrink-0">
+                                {formatEditTimestamp(entry.timestamp)}
+                              </span>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 </div>
@@ -7114,6 +7716,13 @@ export function AdminModal({
         type="file"
         accept="image/*"
         onChange={handleEditTeamPhotoUpload}
+        className="hidden"
+      />
+      <input
+        ref={orderPhotoInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleOrderPhotoUpload}
         className="hidden"
       />
       <input

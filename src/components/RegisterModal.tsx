@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Lock, Sparkles, Upload, UserPlus, X } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import { Camera, CheckCircle2, Lock, Sparkles, Upload, UserPlus, X } from 'lucide-react';
 import type { Batchmate } from '../types';
 import { compressImage, getInitials, MAX_IMAGE_DATA_URL_LENGTH } from '../utils/storage';
+import { GoogleGIcon } from './EditSubmissionModals';
 
 interface RegisterModalProps {
   isOpen: boolean;
+  authUser?: User | null;
+  isAuthSigningIn?: boolean;
+  onGoogleSignIn?: () => void;
   onClose: () => void;
   onRegister: (batchmate: Batchmate) => Promise<void> | void;
 }
@@ -12,7 +17,14 @@ interface RegisterModalProps {
 const GROUP_OPTIONS = ['Science', 'Commerce', 'Humanities', 'Section A', 'Section B'];
 const BLOOD_GROUP_OPTIONS = ['', 'A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
 
-export function RegisterModal({ isOpen, onClose, onRegister }: RegisterModalProps) {
+export function RegisterModal({
+  isOpen,
+  authUser = null,
+  isAuthSigningIn = false,
+  onGoogleSignIn,
+  onClose,
+  onRegister,
+}: RegisterModalProps) {
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
   const [roll, setRoll] = useState('');
@@ -54,6 +66,16 @@ export function RegisterModal({ isOpen, onClose, onRegister }: RegisterModalProp
       clearTimeout(timer);
     };
   }, [isOpen, isSubmitting, onClose]);
+
+  useEffect(() => {
+    if (!isOpen || !authUser) return;
+    if (authUser.displayName) {
+      setName((prev) => (prev.trim() ? prev : authUser.displayName || ''));
+    }
+    if (authUser.email) {
+      setEmail((prev) => (prev.trim() ? prev : authUser.email || ''));
+    }
+  }, [isOpen, authUser]);
 
   if (!isOpen) return null;
 
@@ -136,6 +158,8 @@ export function RegisterModal({ isOpen, onClose, onRegister }: RegisterModalProp
       superpower: superpower.trim() || undefined,
       email: trimmedEmail || undefined,
       phone: phone.trim() || undefined,
+      ownerUid: authUser?.uid || undefined,
+      ownerEmail: authUser?.email?.toLowerCase() || undefined,
       registeredAt: new Date().toISOString().slice(0, 10),
     };
 
@@ -188,6 +212,32 @@ export function RegisterModal({ isOpen, onClose, onRegister }: RegisterModalProp
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto flex-1">
+          {onGoogleSignIn && (
+            authUser ? (
+              <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-500/35 text-xs text-emerald-900 dark:text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate">
+                  Signed in as <strong className="font-mono">{authUser.email}</strong> — you can edit your profile anytime.
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-300 dark:border-zinc-800">
+                <p className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Sign in with Google to auto-fill &amp; edit your profile card later
+                </p>
+                <button
+                  type="button"
+                  onClick={onGoogleSignIn}
+                  disabled={isAuthSigningIn}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-900 dark:text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <GoogleGIcon className="w-3.5 h-3.5" />
+                  {isAuthSigningIn ? 'Signing in...' : 'Continue with Google'}
+                </button>
+              </div>
+            )
+          )}
+
           {/* Photo Upload Row */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-300 dark:border-zinc-800">
             <div className="w-20 h-20 rounded-2xl overflow-hidden border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 shrink-0 flex items-center justify-center">

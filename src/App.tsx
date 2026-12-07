@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   ArrowUpRight,
   Camera,
@@ -17,6 +17,11 @@ import { AboutPage } from './components/AboutPage';
 import { AdminModal } from './components/AdminModal';
 import { BatchmatesView } from './components/BatchmatesView';
 import { DirectoryPage } from './components/DirectoryPage';
+import {
+  EditBatchmateModal,
+  EditHoodieOrderModal,
+  MySubmissionsModal,
+} from './components/EditSubmissionModals';
 import { GalleryPage } from './components/GalleryPage';
 import { HoodieView } from './components/HoodieView';
 import { LightboxModal } from './components/LightboxModal';
@@ -26,18 +31,22 @@ import { RegisterModal } from './components/RegisterModal';
 import { RegisterPage } from './components/RegisterPage';
 import { PageStage3D, Reveal3D, SpatialMeshCanvas, TiltStage3D } from './components/Spatial3D';
 import { TimelinePage } from './components/TimelinePage';
-import { auth } from './firebase';
+import { auth, googleProvider } from './firebase';
 import {
   addActivityLogInDb,
   createBatchmateInDb,
   createOrderInDb,
   fetchAdminData,
   fetchLiveFirestoreSnapshot,
+  fetchOwnBatchmateContactInDb,
+  fetchOwnOrderInDb,
   fetchPublicPortal,
   isUsingFirestoreBackend,
   migrateFirestoreToRtdb,
   subscribeAdminDataInFirestore,
   subscribePublicPortalInFirestore,
+  updateBatchmateInDb,
+  updateOrderStatusInDb,
 } from './services/apiService';
 import type {
   Batchmate,
@@ -48,6 +57,12 @@ import type {
   ToastMessage,
   ViewMode,
 } from './types';
+import { summarizeBatchmateChanges, summarizeOrderChanges } from './utils/formatTime';
+import {
+  readCachedPortalSnapshot,
+  readSyncSiteMetaCache,
+  writeCachedPortalSnapshot,
+} from './utils/portalCache';
 import {
   createDefaultState,
   DEFAULT_HERO_IMAGE,
@@ -129,6 +144,7 @@ function resolveViewFromLocation(): ViewMode {
 }
 
 function createInitialShellState(): PortalState {
+  const cachedMeta = readSyncSiteMetaCache();
   return {
     gallery: [],
     profile: DEFAULT_PROFILE_IMAGE,
@@ -137,7 +153,7 @@ function createInitialShellState(): PortalState {
     publicOrders: [],
     notices: [],
     hoodieConfig: mergeHoodieConfig(),
-    siteConfig: mergeSiteConfig(),
+    siteConfig: mergeSiteConfig(cachedMeta || undefined),
     adminTeam: [],
     activityLog: [],
   };
@@ -147,9 +163,17 @@ export default function App() {
   const initialView = resolveViewFromLocation();
   const [state, setState] = useState<PortalState>(() => createInitialShellState());
   const [isPortalHydrated, setIsPortalHydrated] = useState(false);
+  const [isCoreHydrated, setIsCoreHydrated] = useState(false);
+  const [isGalleryHydrated, setIsGalleryHydrated] = useState(false);
   const [quotaReached, setQuotaReached] = useState(false);
   const [rtdbRulesNeeded, setRtdbRulesNeeded] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isAuthSigningIn, setIsAuthSigningIn] = useState(false);
+  const [mySubmissionsOpen, setMySubmissionsOpen] = useState(false);
+  const [editingBatchmate, setEditingBatchmate] = useState<Batchmate | null>(null);
+  const [editingOrder, setEditingOrder] = useState<HoodieOrder | null>(null);
+  const [claimedBmIds, setClaimedBmIds] = useState<string[]>([]);
+  const [claimedOrderIds, setClaimedOrderIds] = useState<string[]>([]);
   const [activeView, setActiveView] = useState<ViewMode>(initialView);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [isRouteAdmin, setIsRouteAdmin] = useState<boolean>(initialView === 'admin');
@@ -162,12 +186,21 @@ export default function App() {
 
   const toastTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
+  const cacheSaveTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef(0);
   const settingsSeededRef = useRef(false);
   const rtdbSettingsMissingRef = useRef(false);
   const autoMigrateAttemptedRef = useRef(false);
   const firestoreFallbackAttemptedRef = useRef(false);
   const showingFirestoreRecoveryRef = useRef(false);
+  const loadedNodesRef = useRef({
+    batchmates: false,
+    notices: false,
+    adminTeam: false,
+    publicOrders: false,
+    settings: false,
+    gallery: false,
+  });
   const rtdbRawStateRef = useRef<{
     batchmates: Batchmate[];
     gallery: GalleryItem[];
@@ -183,6 +216,19 @@ export default function App() {
   );
   const isFirebaseAdminRef = useRef(isFirebaseAdmin);
   isFirebaseAdminRef.current = isFirebaseAdmin;
+
+  const markCoreNodeLoaded = useCallback(
+    (node: 'batchmates' | 'notices' | 'adminTeam' | 'publicOrders' | 'settings') => {
+      loadedNodesRef.current[node] = true;
+      const n = loadedNodesRef.current;
+      if (n.batchmates && n.notices && n.adminTeam && n.publicOrders && n.settings) {
+        hydratedRef.current = true;
+        setIsPortalHydrated(true);
+        setIsCoreHydrated(true);
+      }
+    },
+    []
+  );
 
   const hydrateBatchmatesWithContacts = useCallback(
     (items: Batchmate[], adminActive: boolean): Batchmate[] => {
@@ -236,9 +282,59 @@ export default function App() {
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
+      setClaimedBmIds([]);
+      setClaimedOrderIds([]);
     });
     return () => unsubAuth();
   }, []);
+
+  // Fast-path: hydrate last verified public snapshot from IndexedDB (<30ms) so returning visitors see real data immediately without default flash.
+  useEffect(() => {
+    let cancelled = false;
+    void readCachedPortalSnapshot().then((cached) => {
+      if (cancelled || !cached) return;
+      const hasCachedReal =
+        cached.batchmates.some((b) => !/^bm-[1-6]$/.test(b.id)) ||
+        cached.gallery.some((g) => !/^gal-[1-3]$/.test(g.id)) ||
+        (cached.publicOrders && cached.publicOrders.length > 0) ||
+        Boolean(cached.siteConfig?.heroTitle);
+      if (!hasCachedReal) return;
+
+      const loaded = loadedNodesRef.current;
+      setState((prev) => ({
+        ...prev,
+        batchmates: loaded.batchmates
+          ? prev.batchmates
+          : hydrateBatchmatesWithContacts(cached.batchmates, isFirebaseAdminRef.current),
+        notices: loaded.notices ? prev.notices : cached.notices || [],
+        gallery: loaded.gallery ? prev.gallery : cached.gallery || [],
+        adminTeam: loaded.adminTeam ? prev.adminTeam : cached.adminTeam || [],
+        publicOrders: loaded.publicOrders ? prev.publicOrders : cached.publicOrders || [],
+        profile: loaded.settings ? prev.profile : cached.profile || prev.profile,
+        hoodieConfig: loaded.settings
+          ? prev.hoodieConfig
+          : mergeHoodieConfig(cached.hoodieConfig),
+        siteConfig: loaded.settings ? prev.siteConfig : mergeSiteConfig(cached.siteConfig),
+      }));
+      setIsCoreHydrated(true);
+      setIsPortalHydrated(true);
+      if (cached.gallery && cached.gallery.length > 0) {
+        setIsGalleryHydrated(true);
+      }
+    });
+
+    // Safety cap: never hold a cold visitor on the loading veil longer than 4s
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setIsCoreHydrated(true);
+      }
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(safetyTimer);
+    };
+  }, [hydrateBatchmatesWithContacts]);
 
   const refreshPublicPortal = useCallback(async () => {
     try {
@@ -257,6 +353,8 @@ export default function App() {
       hydratedRef.current = true;
       retryAttemptRef.current = 0;
       setIsPortalHydrated(true);
+      setIsCoreHydrated(true);
+      setIsGalleryHydrated(true);
       if (retryTimerRef.current) {
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
@@ -472,6 +570,50 @@ export default function App() {
       });
   }, [isFirebaseAdmin, isPortalHydrated, state, showToast, isOnlySampleDefaults]);
 
+  // Persist real hydrated public snapshots to IndexedDB (debounced) for instant zero-flash reloads
+  useEffect(() => {
+    const n = loadedNodesRef.current;
+    const anyLiveNode = n.batchmates || n.settings || n.publicOrders || n.gallery;
+    if (!anyLiveNode || !isCoreHydrated) return;
+    if (
+      isOnlySampleDefaults(state.batchmates, state.gallery, state.publicOrders || []) &&
+      rtdbSettingsMissingRef.current
+    ) {
+      return;
+    }
+    if (cacheSaveTimerRef.current) window.clearTimeout(cacheSaveTimerRef.current);
+    cacheSaveTimerRef.current = window.setTimeout(() => {
+      void writeCachedPortalSnapshot({
+        batchmates: state.batchmates,
+        notices: state.notices,
+        gallery: state.gallery,
+        adminTeam: state.adminTeam || [],
+        publicOrders: state.publicOrders || [],
+        profile: state.profile,
+        hoodieConfig: mergeHoodieConfig(state.hoodieConfig),
+        siteConfig: mergeSiteConfig(state.siteConfig),
+        savedAt: Date.now(),
+      });
+    }, 800);
+    return () => {
+      if (cacheSaveTimerRef.current) {
+        window.clearTimeout(cacheSaveTimerRef.current);
+        cacheSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    isCoreHydrated,
+    isOnlySampleDefaults,
+    state.batchmates,
+    state.notices,
+    state.gallery,
+    state.adminTeam,
+    state.publicOrders,
+    state.profile,
+    state.hoodieConfig,
+    state.siteConfig,
+  ]);
+
   useEffect(() => {
     if (!firestoreRealtimeActive) return;
     const defaults = createDefaultState();
@@ -483,39 +625,39 @@ export default function App() {
         if (!isOnlySampleDefaults(raw.batchmates, raw.gallery, raw.publicOrders)) {
           showingFirestoreRecoveryRef.current = false;
         }
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
-        if (showingFirestoreRecoveryRef.current) return;
-        setState((prev) => ({
-          ...prev,
-          batchmates: hydrateBatchmatesWithContacts(batchmates, isFirebaseAdminRef.current),
-        }));
+        if (!showingFirestoreRecoveryRef.current) {
+          setState((prev) => ({
+            ...prev,
+            batchmates: hydrateBatchmatesWithContacts(batchmates, isFirebaseAdminRef.current),
+          }));
+        }
+        markCoreNodeLoaded('batchmates');
       },
       onNotices: (notices) => {
         if (Date.now() - lastLocalEditAtRef.current < 1600) return;
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
-        if (showingFirestoreRecoveryRef.current) return;
-        setState((prev) => ({
-          ...prev,
-          notices,
-        }));
+        if (!showingFirestoreRecoveryRef.current) {
+          setState((prev) => ({
+            ...prev,
+            notices,
+          }));
+        }
+        markCoreNodeLoaded('notices');
       },
       onGallery: (gallery) => {
         if (Date.now() - lastLocalEditAtRef.current < 1600) return;
         rtdbRawStateRef.current.gallery = gallery;
+        loadedNodesRef.current.gallery = true;
         const raw = rtdbRawStateRef.current;
         if (!isOnlySampleDefaults(raw.batchmates, raw.gallery, raw.publicOrders)) {
           showingFirestoreRecoveryRef.current = false;
         }
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
+        setIsGalleryHydrated(true);
         if (showingFirestoreRecoveryRef.current) return;
         setState((prev) => ({
           ...prev,
@@ -524,15 +666,15 @@ export default function App() {
       },
       onAdminTeam: (adminTeam) => {
         if (Date.now() - lastLocalEditAtRef.current < 1600) return;
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
-        if (showingFirestoreRecoveryRef.current) return;
-        setState((prev) => ({
-          ...prev,
-          adminTeam,
-        }));
+        if (!showingFirestoreRecoveryRef.current) {
+          setState((prev) => ({
+            ...prev,
+            adminTeam,
+          }));
+        }
+        markCoreNodeLoaded('adminTeam');
       },
       onPublicOrders: (publicOrders) => {
         if (Date.now() - lastLocalEditAtRef.current < 1600) return;
@@ -541,41 +683,43 @@ export default function App() {
         if (!isOnlySampleDefaults(raw.batchmates, raw.gallery, raw.publicOrders)) {
           showingFirestoreRecoveryRef.current = false;
         }
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
-        if (showingFirestoreRecoveryRef.current) return;
-        setState((prev) => ({
-          ...prev,
-          publicOrders,
-        }));
+        if (!showingFirestoreRecoveryRef.current) {
+          setState((prev) => ({
+            ...prev,
+            publicOrders,
+          }));
+        }
+        markCoreNodeLoaded('publicOrders');
       },
       onSettings: (settings) => {
         if (Date.now() - lastLocalEditAtRef.current < 1600) return;
-        hydratedRef.current = true;
         setQuotaReached(false);
         setRtdbRulesNeeded(false);
-        setIsPortalHydrated(true);
         if (settings !== null) {
           rtdbSettingsMissingRef.current = false;
           settingsSeededRef.current = true;
-          if (showingFirestoreRecoveryRef.current) return;
-          setState((prev) => ({
-            ...prev,
-            profile: settings.profile || defaults.profile,
-            hoodieConfig: mergeHoodieConfig(settings.hoodieConfig),
-            siteConfig: mergeSiteConfig(settings.siteConfig),
-          }));
+          if (!showingFirestoreRecoveryRef.current) {
+            setState((prev) => ({
+              ...prev,
+              profile: settings.profile || defaults.profile,
+              hoodieConfig: mergeHoodieConfig(settings.hoodieConfig),
+              siteConfig: mergeSiteConfig(settings.siteConfig),
+            }));
+          }
         } else {
           rtdbSettingsMissingRef.current = true;
         }
+        markCoreNodeLoaded('settings');
       },
       onError: (err) => {
         const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
         if (msg.includes('permission_denied') || msg.includes('permission denied')) {
           setRtdbRulesNeeded(true);
           setIsPortalHydrated(true);
+          setIsCoreHydrated(true);
+          setIsGalleryHydrated(true);
           if (!quotaNotifiedRef.current) {
             quotaNotifiedRef.current = true;
             showToast('Publish database.rules.json in Firebase Realtime Database Rules to enable live sync.', 'error');
@@ -585,6 +729,8 @@ export default function App() {
         if (msg.includes('quota') || msg.includes('resource-exhausted')) {
           setQuotaReached(true);
           setIsPortalHydrated(true);
+          setIsCoreHydrated(true);
+          setIsGalleryHydrated(true);
           if (!quotaNotifiedRef.current) {
             quotaNotifiedRef.current = true;
             showToast('Daily Firebase quota reached. Data is safe and resets tomorrow.', 'error');
@@ -592,7 +738,7 @@ export default function App() {
         }
       },
     });
-  }, [firestoreRealtimeActive, hydrateBatchmatesWithContacts, isOnlySampleDefaults, showToast]);
+  }, [firestoreRealtimeActive, hydrateBatchmatesWithContacts, isOnlySampleDefaults, markCoreNodeLoaded, showToast]);
 
   useEffect(() => {
     if (!firestoreRealtimeActive || !isFirebaseAdmin) return;
@@ -664,8 +810,285 @@ export default function App() {
     }
   }, []);
 
+  const handleGoogleSignIn = useCallback(async () => {
+    if (isAuthSigningIn) return;
+    setIsAuthSigningIn(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const label = cred.user.displayName || cred.user.email || 'Google account';
+      showToast(`Signed in as ${label}. You can edit your submitted info anytime.`, 'success');
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        showToast('Popup was blocked by your browser. Please allow popups for Google sign-in.', 'error');
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        showToast('This domain needs to be authorized in Firebase Auth → Settings → Authorized domains.', 'error');
+        return;
+      }
+      showToast('Could not complete Google sign-in. Please try again.', 'error');
+    } finally {
+      setIsAuthSigningIn(false);
+    }
+  }, [isAuthSigningIn, showToast]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      setMySubmissionsOpen(false);
+      setEditingBatchmate(null);
+      setEditingOrder(null);
+      setClaimedBmIds([]);
+      setClaimedOrderIds([]);
+      showToast('Signed out of your Google account.', 'info');
+    } catch {
+      showToast('Could not sign out right now.', 'error');
+    }
+  }, [showToast]);
+
+  const canEditBatchmate = useCallback(
+    (bm: Batchmate) =>
+      Boolean(
+        authUser?.emailVerified &&
+          (bm.ownerUid === authUser.uid || claimedBmIds.includes(bm.id))
+      ),
+    [authUser, claimedBmIds]
+  );
+
+  const canEditOrder = useCallback(
+    (order: HoodieOrder) =>
+      Boolean(
+        authUser?.emailVerified &&
+          (order.ownerUid === authUser.uid || claimedOrderIds.includes(order.id))
+      ),
+    [authUser, claimedOrderIds]
+  );
+
+  const myBatchmates = useMemo(
+    () => state.batchmates.filter((bm) => canEditBatchmate(bm)),
+    [state.batchmates, canEditBatchmate]
+  );
+
+  const myOrders = useMemo(
+    () => (state.publicOrders || []).filter((o) => canEditOrder(o)),
+    [state.publicOrders, canEditOrder]
+  );
+
+  const handleClaimSubmissionByCode = useCallback(
+    async (rawQuery: string): Promise<{ found: boolean; message: string }> => {
+      if (!authUser || !authUser.emailVerified) {
+        return { found: false, message: 'Please sign in with a verified Google account first.' };
+      }
+      const q = rawQuery.trim().toLowerCase();
+      if (!q) {
+        return { found: false, message: 'Enter your Order ID (e.g. RCS-123456) or Roll number.' };
+      }
+
+      const matchingOrders = (state.publicOrders || []).filter(
+        (o) =>
+          o.id.toLowerCase() === q ||
+          o.roll.trim().toLowerCase() === q
+      );
+      const matchingBatchmates = state.batchmates.filter(
+        (b) => b.roll.trim().toLowerCase() === q
+      );
+
+      let foundOrders = 0;
+      let foundProfiles = 0;
+      const newOrderIds: string[] = [];
+      const newBmIds: string[] = [];
+
+      for (const ord of matchingOrders.slice(0, 6)) {
+        if (canEditOrder(ord)) {
+          foundOrders += 1;
+          continue;
+        }
+        const priv = await fetchOwnOrderInDb(ord.id);
+        if (priv) {
+          newOrderIds.push(ord.id);
+          foundOrders += 1;
+        }
+      }
+
+      for (const bm of matchingBatchmates.slice(0, 4)) {
+        if (canEditBatchmate(bm)) {
+          foundProfiles += 1;
+          continue;
+        }
+        const contact = await fetchOwnBatchmateContactInDb(bm.id);
+        if (contact) {
+          newBmIds.push(bm.id);
+          foundProfiles += 1;
+        }
+      }
+
+      if (newOrderIds.length > 0) {
+        setClaimedOrderIds((prev) => Array.from(new Set([...prev, ...newOrderIds])));
+      }
+      if (newBmIds.length > 0) {
+        setClaimedBmIds((prev) => Array.from(new Set([...prev, ...newBmIds])));
+      }
+
+      if (foundOrders > 0 || foundProfiles > 0) {
+        const parts: string[] = [];
+        if (foundProfiles > 0) parts.push(`${foundProfiles} profile${foundProfiles > 1 ? 's' : ''}`);
+        if (foundOrders > 0) parts.push(`${foundOrders} order${foundOrders > 1 ? 's' : ''}`);
+        return {
+          found: true,
+          message: `Verified & linked ${parts.join(' and ')} matching ${authUser.email}.`,
+        };
+      }
+
+      if (matchingOrders.length === 0 && matchingBatchmates.length === 0) {
+        return {
+          found: false,
+          message: `No submission found for "${rawQuery.trim()}". Double-check your Roll or Order ID.`,
+        };
+      }
+
+      return {
+        found: false,
+        message: `Found a record, but its saved email does not match ${authUser.email} (or latest Realtime Database rules are not published yet).`,
+      };
+    },
+    [authUser, canEditBatchmate, canEditOrder, state.batchmates, state.publicOrders]
+  );
+
+  const handleSaveOwnBatchmate = useCallback(
+    async (updated: Batchmate, original: Batchmate) => {
+      if (!authUser) throw new Error('Sign in required');
+      const nowIso = new Date().toISOString();
+      const summary = summarizeBatchmateChanges(original, updated);
+      const editorLabel = authUser.email || authUser.displayName || 'Signed-in Member';
+      const payload: Batchmate = {
+        ...updated,
+        ownerUid: original.ownerUid || authUser.uid,
+        ownerEmail: original.ownerEmail || authUser.email?.toLowerCase(),
+        updatedAt: nowIso,
+        lastEditedBy: editorLabel,
+        lastEditedSummary: summary,
+        editCount: (original.editCount || 0) + 1,
+      };
+
+      await updateBatchmateInDb(payload);
+      void addActivityLogInDb(
+        'User Edited Profile',
+        `${payload.name} (Roll ${payload.roll}) · ${summary} · by ${editorLabel}`
+      ).catch(() => {});
+
+      if (isFirebaseAdmin && (payload.email || payload.phone)) {
+        batchmateContactsRef.current[payload.id] = {
+          id: payload.id,
+          batchmateId: payload.id,
+          email: payload.email,
+          phone: payload.phone,
+          ownerUid: payload.ownerUid,
+          ownerEmail: payload.ownerEmail,
+        };
+      }
+
+      lastLocalEditAtRef.current = Date.now();
+      setState((prev) => ({
+        ...prev,
+        batchmates: prev.batchmates.map((b) =>
+          b.id === payload.id
+            ? hydrateBatchmatesWithContacts([payload], isFirebaseAdmin)[0]
+            : b
+        ),
+      }));
+      showToast('Your profile card has been updated!', 'success');
+    },
+    [authUser, hydrateBatchmatesWithContacts, isFirebaseAdmin, showToast]
+  );
+
+  const handleSaveOwnOrder = useCallback(
+    async (updated: HoodieOrder, original: HoodieOrder) => {
+      if (!authUser) throw new Error('Sign in required');
+      if (original.status === 'Delivered') {
+        throw new Error('Delivered orders cannot be edited.');
+      }
+      const nowIso = new Date().toISOString();
+      const summary = summarizeOrderChanges(original, updated);
+      const editorLabel = authUser.email || authUser.displayName || 'Signed-in Member';
+      const nextEditCount = (original.editCount || 0) + 1;
+      const ownerUid = original.ownerUid || authUser.uid;
+      const ownerEmail = original.ownerEmail || authUser.email?.toLowerCase();
+
+      await updateOrderStatusInDb(updated.id, original.status, updated.notes || '', {
+        customerName: updated.customerName,
+        roll: updated.roll,
+        size: updated.size,
+        quantity: updated.quantity,
+        contact: updated.contact,
+        email: updated.email,
+        paymentStatus: original.paymentStatus || 'Due',
+        photo: updated.photo || '',
+        ownerUid,
+        ownerEmail,
+        updatedAt: nowIso,
+        lastEditedBy: editorLabel,
+        lastEditedSummary: summary,
+        editCount: nextEditCount,
+      });
+
+      void addActivityLogInDb(
+        'User Edited Order',
+        `${updated.id} (${updated.customerName}) · ${summary} · by ${editorLabel}`
+      ).catch(() => {});
+
+      const nextPublic: HoodieOrder = {
+        id: updated.id,
+        customerName: updated.customerName,
+        roll: updated.roll,
+        size: updated.size,
+        quantity: updated.quantity,
+        contact: '',
+        notes: updated.notes || undefined,
+        photo: updated.photo || undefined,
+        ownerUid,
+        status: original.status,
+        paymentStatus: original.paymentStatus || 'Due',
+        createdAt: original.createdAt,
+        updatedAt: nowIso,
+        lastEditedBy: editorLabel,
+        lastEditedSummary: summary,
+        editCount: nextEditCount,
+      };
+
+      const nextPrivate: HoodieOrder = {
+        ...nextPublic,
+        contact: updated.contact,
+        email: updated.email,
+        ownerEmail,
+      };
+
+      lastLocalEditAtRef.current = Date.now();
+      setState((prev) => ({
+        ...prev,
+        publicOrders: (prev.publicOrders || []).map((o) => (o.id === updated.id ? nextPublic : o)),
+        orders: isFirebaseAdmin
+          ? (prev.orders || []).map((o) => (o.id === updated.id ? nextPrivate : o))
+          : prev.orders,
+      }));
+      showToast(`Order ${updated.id} updated!`, 'success');
+    },
+    [authUser, isFirebaseAdmin, showToast]
+  );
+
   const handleRegisterSubmit = useCallback(
-    async (newBatchmate: Batchmate) => {
+    async (rawBatchmate: Batchmate) => {
+      const newBatchmate: Batchmate = {
+        ...rawBatchmate,
+        ownerUid: rawBatchmate.ownerUid || authUser?.uid || undefined,
+        ownerEmail: rawBatchmate.ownerEmail || authUser?.email?.toLowerCase() || undefined,
+      };
       try {
         await createBatchmateInDb(newBatchmate);
         if (isFirebaseAdmin) {
@@ -675,6 +1098,8 @@ export default function App() {
               batchmateId: newBatchmate.id,
               email: newBatchmate.email,
               phone: newBatchmate.phone,
+              ownerUid: newBatchmate.ownerUid,
+              ownerEmail: newBatchmate.ownerEmail,
             };
           }
           void addActivityLogInDb(
@@ -700,11 +1125,16 @@ export default function App() {
         throw error;
       }
     },
-    [handleNavigate, hydrateBatchmatesWithContacts, isFirebaseAdmin, refreshAllData, showToast]
+    [authUser, handleNavigate, hydrateBatchmatesWithContacts, isFirebaseAdmin, refreshAllData, showToast]
   );
 
   const handlePlaceOrder = useCallback(
-    async (order: HoodieOrder) => {
+    async (rawOrder: HoodieOrder) => {
+      const order: HoodieOrder = {
+        ...rawOrder,
+        ownerUid: rawOrder.ownerUid || authUser?.uid || undefined,
+        ownerEmail: rawOrder.ownerEmail || authUser?.email?.toLowerCase() || undefined,
+      };
       try {
         const savedOrder = await createOrderInDb(order);
         const publicMirror: HoodieOrder = {
@@ -715,6 +1145,8 @@ export default function App() {
           quantity: savedOrder.quantity,
           contact: '',
           notes: savedOrder.notes,
+          photo: savedOrder.photo,
+          ownerUid: savedOrder.ownerUid,
           status: savedOrder.status,
           paymentStatus: savedOrder.paymentStatus || 'Due',
           createdAt: savedOrder.createdAt,
@@ -740,7 +1172,7 @@ export default function App() {
         throw error;
       }
     },
-    [isFirebaseAdmin, refreshAllData, showToast]
+    [authUser, isFirebaseAdmin, refreshAllData, showToast]
   );
 
   const handleCloseAdmin = useCallback(() => {
@@ -812,8 +1244,37 @@ export default function App() {
     );
   }
 
+  if (!isCoreHydrated) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 flex flex-col items-center justify-center p-6 transition-colors duration-200">
+        <div className="flex flex-col items-center gap-5 max-w-xs w-full text-center">
+          <div className="relative">
+            <div className="absolute -inset-2 rounded-2xl bg-rose-500/20 blur-xl animate-pulse" />
+            <img
+              src={SITE_LOGO_SRC}
+              alt={`${sc.brandName} ${sc.brandAccent} logo`}
+              className="relative w-16 h-16 rounded-2xl object-cover border border-zinc-300 dark:border-zinc-700/80 shadow-lg bg-black"
+            />
+          </div>
+          <div className="space-y-1">
+            <p className="text-lg font-extrabold tracking-tight text-zinc-950 dark:text-white">
+              {sc.brandName}{' '}
+              <span className="text-rose-600 dark:text-rose-500">{sc.brandAccent}</span>
+            </p>
+            <p className="text-xs font-mono uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+              Rajshahi Collegiate School
+            </p>
+          </div>
+          <div className="w-40 h-1 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-red-600 to-rose-500 animate-pulse" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="relative min-h-screen bg-white dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 flex flex-col transition-colors duration-150 overflow-x-clip">
+    <div className="relative min-h-screen bg-white dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 flex flex-col transition-opacity duration-300 opacity-100 overflow-x-clip">
       <SpatialMeshCanvas theme={theme} />
 
       <Navbar
@@ -821,6 +1282,13 @@ export default function App() {
         siteConfig={sc}
         notices={state.notices}
         theme={theme}
+        authUser={authUser}
+        isAuthSigningIn={isAuthSigningIn}
+        isFirebaseAdmin={isFirebaseAdmin}
+        mySubmissionCount={myBatchmates.length + myOrders.length}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+        onGoogleSignOut={() => void handleGoogleSignOut()}
+        onOpenMySubmissions={() => setMySubmissionsOpen(true)}
         onToggleTheme={toggleTheme}
         onNavigate={handleNavigate}
         onOpenRegister={() => {
@@ -1120,7 +1588,7 @@ export default function App() {
                   </button>
                 </div>
 
-                {!isPortalHydrated && state.gallery.length === 0 ? (
+                {!isGalleryHydrated && state.gallery.length === 0 ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     {[0, 1, 2].map((idx) => (
                       <div
@@ -1368,7 +1836,7 @@ export default function App() {
         {activeView === 'gallery' && (
           <GalleryPage
             gallery={state.gallery}
-            isLoading={!isPortalHydrated}
+            isLoading={!isGalleryHydrated}
             onSelectLightbox={setLightboxItem}
             onNavigate={handleNavigate}
           />
@@ -1400,6 +1868,9 @@ export default function App() {
         {activeView === 'register' && (
           <RegisterPage
             registrationOpen={sc.registrationOpen !== false}
+            authUser={authUser}
+            isAuthSigningIn={isAuthSigningIn}
+            onGoogleSignIn={() => void handleGoogleSignIn()}
             onNavigate={handleNavigate}
             onRegister={handleRegisterSubmit}
           />
@@ -1411,6 +1882,8 @@ export default function App() {
             isLoading={!isPortalHydrated}
             highlightedId={highlightedBatchmateId}
             onClearHighlight={() => setHighlightedBatchmateId(null)}
+            canEditBatchmate={canEditBatchmate}
+            onEditBatchmate={(bm) => setEditingBatchmate(bm)}
             onBackHome={() => handleNavigate('home')}
             onOpenRegister={() => {
               if (sc.registrationOpen !== false) {
@@ -1428,6 +1901,11 @@ export default function App() {
             instagramUrl={sc.instagramUrl}
             publicOrders={state.publicOrders || []}
             batchmates={state.batchmates}
+            authUser={authUser}
+            isAuthSigningIn={isAuthSigningIn}
+            onGoogleSignIn={() => void handleGoogleSignIn()}
+            canEditOrder={canEditOrder}
+            onEditOrder={(order) => setEditingOrder(order)}
             onPlaceOrder={handlePlaceOrder}
             onViewBatchmates={() => handleNavigate('batchmates')}
             onBackHome={() => handleNavigate('home')}
@@ -1532,8 +2010,43 @@ export default function App() {
       {/* Modals */}
       <RegisterModal
         isOpen={registerOpen && sc.registrationOpen !== false}
+        authUser={authUser}
+        isAuthSigningIn={isAuthSigningIn}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
         onClose={() => setRegisterOpen(false)}
         onRegister={handleRegisterSubmit}
+      />
+
+      <MySubmissionsModal
+        isOpen={mySubmissionsOpen}
+        authUser={authUser}
+        myBatchmates={myBatchmates}
+        myOrders={myOrders}
+        onClose={() => setMySubmissionsOpen(false)}
+        onEditBatchmate={(bm) => setEditingBatchmate(bm)}
+        onEditOrder={(ord) => setEditingOrder(ord)}
+        onClaimByCode={handleClaimSubmissionByCode}
+        onGoRegister={() => handleNavigate('register')}
+        onGoHoodie={() => handleNavigate('hoodie')}
+      />
+
+      <EditBatchmateModal
+        batchmate={editingBatchmate}
+        authUser={authUser}
+        onClose={() => setEditingBatchmate(null)}
+        onSave={handleSaveOwnBatchmate}
+        onLoadPrivateContact={async (id) => {
+          const contact = await fetchOwnBatchmateContactInDb(id);
+          return contact ? { email: contact.email, phone: contact.phone } : null;
+        }}
+      />
+
+      <EditHoodieOrderModal
+        order={editingOrder}
+        authUser={authUser}
+        onClose={() => setEditingOrder(null)}
+        onSave={handleSaveOwnOrder}
+        onLoadPrivateOrder={fetchOwnOrderInDb}
       />
 
       <LightboxModal item={lightboxItem} onClose={() => setLightboxItem(null)} />

@@ -31,6 +31,8 @@ import {
   deleteNoticeInRtdb,
   deleteOrderInRtdb,
   fetchAdminDataFromRtdb,
+  fetchOwnBatchmateContactFromRtdb,
+  fetchOwnOrderFromRtdb,
   fetchPublicPortalFromRtdb,
   removeSampleDefaultsFromRtdb,
   saveAdminTeamMemberInRtdb,
@@ -126,6 +128,14 @@ export async function deleteBatchmateInDb(id: string): Promise<void> {
   return deleteBatchmateInRtdb(id);
 }
 
+export async function fetchOwnBatchmateContactInDb(id: string): Promise<BatchmateContact | null> {
+  return fetchOwnBatchmateContactFromRtdb(id);
+}
+
+export async function fetchOwnOrderInDb(id: string): Promise<HoodieOrder | null> {
+  return fetchOwnOrderFromRtdb(id);
+}
+
 export async function createOrderInDb(order: HoodieOrder): Promise<HoodieOrder> {
   return createOrderInRtdb(order);
 }
@@ -134,7 +144,25 @@ export async function updateOrderStatusInDb(
   id: string,
   status: OrderStatus,
   notes?: string,
-  extra?: Partial<Pick<HoodieOrder, 'customerName' | 'roll' | 'size' | 'quantity' | 'contact' | 'email' | 'paymentStatus'>>
+  extra?: Partial<
+    Pick<
+      HoodieOrder,
+      | 'customerName'
+      | 'roll'
+      | 'size'
+      | 'quantity'
+      | 'contact'
+      | 'email'
+      | 'paymentStatus'
+      | 'photo'
+      | 'ownerUid'
+      | 'ownerEmail'
+      | 'updatedAt'
+      | 'lastEditedBy'
+      | 'lastEditedSummary'
+      | 'editCount'
+    >
+  >
 ): Promise<void> {
   return updateOrderStatusInRtdb(id, status, notes, extra);
 }

@@ -6,7 +6,7 @@
       ".read": true,
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       "$batchmateId": {
-        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists())",
+        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && (!newData.child('ownerUid').exists() || (auth != null && newData.child('ownerUid').val() == auth.uid))) || (data.exists() && newData.exists() && auth != null && auth.token.email_verified == true && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (root.child('batchmateContacts').child($batchmateId).child('email').isString() && root.child('batchmateContacts').child($batchmateId).child('email').val().toLowerCase() == auth.token.email.toLowerCase())) && (!data.child('ownerUid').exists() || newData.child('ownerUid').val() == data.child('ownerUid').val()) && (!newData.child('ownerUid').exists() || newData.child('ownerUid').val() == auth.uid))",
         ".validate": "!newData.exists() || (newData.hasChildren(['name', 'roll', 'group']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 100 && newData.child('roll').isString() && newData.child('roll').val().length >= 1 && newData.child('roll').val().length <= 32 && newData.child('group').isString() && newData.child('group').val().length >= 1 && newData.child('group').val().length <= 60)",
         "photo": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 4500000)"
@@ -17,7 +17,8 @@
       ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       "$contactId": {
-        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists())",
+        ".read": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (auth != null && auth.token.email_verified == true && data.exists() && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (data.child('email').isString() && data.child('email').val().toLowerCase() == auth.token.email.toLowerCase())))",
+        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && (!newData.child('ownerUid').exists() || (auth != null && newData.child('ownerUid').val() == auth.uid))) || (data.exists() && newData.exists() && auth != null && auth.token.email_verified == true && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (data.child('email').isString() && data.child('email').val().toLowerCase() == auth.token.email.toLowerCase())) && (!data.child('ownerUid').exists() || newData.child('ownerUid').val() == data.child('ownerUid').val()))",
         ".validate": "!newData.exists() || newData.hasChildren(['batchmateId', 'name', 'roll', 'group'])"
       }
     },
@@ -52,16 +53,23 @@
       ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       "$orderId": {
-        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && newData.child('status').val() == 'Pending' && (!newData.child('paymentStatus').exists() || newData.child('paymentStatus').val() == 'Due'))",
-        ".validate": "!newData.exists() || newData.hasChildren(['orderCode', 'customerName', 'roll', 'size', 'quantity', 'contact', 'status'])"
+        ".read": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (auth != null && auth.token.email_verified == true && data.exists() && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (data.child('email').isString() && data.child('email').val().toLowerCase() == auth.token.email.toLowerCase())))",
+        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && newData.child('status').val() == 'Pending' && (!newData.child('paymentStatus').exists() || newData.child('paymentStatus').val() == 'Due') && (!newData.child('ownerUid').exists() || (auth != null && newData.child('ownerUid').val() == auth.uid))) || (data.exists() && newData.exists() && auth != null && auth.token.email_verified == true && data.child('status').val() != 'Delivered' && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (data.child('email').isString() && data.child('email').val().toLowerCase() == auth.token.email.toLowerCase())) && newData.child('status').val() == data.child('status').val() && ((!data.child('paymentStatus').exists() && (!newData.child('paymentStatus').exists() || newData.child('paymentStatus').val() == 'Due')) || newData.child('paymentStatus').val() == data.child('paymentStatus').val()) && (!data.child('ownerUid').exists() || newData.child('ownerUid').val() == data.child('ownerUid').val()) && (!newData.child('ownerUid').exists() || newData.child('ownerUid').val() == auth.uid))",
+        ".validate": "!newData.exists() || newData.hasChildren(['orderCode', 'customerName', 'roll', 'size', 'quantity', 'contact', 'status'])",
+        "photo": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 4500000)"
+        }
       }
     },
     "publicHoodieOrders": {
       ".read": true,
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
       "$orderId": {
-        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && newData.child('status').val() == 'Pending' && newData.child('paymentStatus').val() == 'Due')",
-        ".validate": "!newData.exists() || newData.hasChildren(['orderCode', 'customerName', 'roll', 'size', 'quantity', 'status', 'paymentStatus'])"
+        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && newData.child('status').val() == 'Pending' && newData.child('paymentStatus').val() == 'Due' && (!newData.child('ownerUid').exists() || (auth != null && newData.child('ownerUid').val() == auth.uid))) || (data.exists() && newData.exists() && auth != null && auth.token.email_verified == true && data.child('status').val() != 'Delivered' && ((data.child('ownerUid').isString() && data.child('ownerUid').val() == auth.uid) || (root.child('orders').child($orderId).child('email').isString() && root.child('orders').child($orderId).child('email').val().toLowerCase() == auth.token.email.toLowerCase())) && newData.child('status').val() == data.child('status').val() && newData.child('paymentStatus').val() == data.child('paymentStatus').val() && (!data.child('ownerUid').exists() || newData.child('ownerUid').val() == data.child('ownerUid').val()) && (!newData.child('ownerUid').exists() || newData.child('ownerUid').val() == auth.uid))",
+        ".validate": "!newData.exists() || newData.hasChildren(['orderCode', 'customerName', 'roll', 'size', 'quantity', 'status', 'paymentStatus'])",
+        "photo": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 4500000)"
+        }
       }
     },
     "settings": {
@@ -88,7 +96,11 @@
     },
     "activityLogs": {
       ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')",
+      "$logId": {
+        ".write": "(auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'abraralraze@gmail.com' || auth.token.email.toLowerCase() == 'hisamulhisam208@gmail.com')) || (!data.exists() && newData.exists() && auth != null && auth.token.email_verified == true)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['action', 'detail', 'createdAt']) && newData.child('action').isString() && newData.child('action').val().length >= 1 && newData.child('action').val().length <= 80 && newData.child('detail').isString() && newData.child('detail').val().length >= 1 && newData.child('detail').val().length <= 320 && newData.child('createdAt').isString() && newData.child('createdAt').val().length <= 48)"
+      }
     }
   }
 }

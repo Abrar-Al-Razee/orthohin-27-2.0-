@@ -97,6 +97,11 @@ function mapBatchmateEntry(id: string, data: Record<string, unknown>): Batchmate
     birthday: data.birthday ? String(data.birthday) : undefined,
     superpower: data.superpower ? String(data.superpower) : undefined,
     registeredAt: data.registeredAt ? String(data.registeredAt) : undefined,
+    ownerUid: data.ownerUid ? String(data.ownerUid) : undefined,
+    updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+    lastEditedBy: data.lastEditedBy ? String(data.lastEditedBy) : undefined,
+    lastEditedSummary: data.lastEditedSummary ? String(data.lastEditedSummary) : undefined,
+    editCount: typeof data.editCount === 'number' ? data.editCount : undefined,
   };
 }
 
@@ -106,6 +111,8 @@ function mapBatchmateContactEntry(id: string, data: Record<string, unknown>): Ba
     batchmateId: String(data.batchmateId || id),
     email: data.email ? String(data.email) : undefined,
     phone: data.phone ? String(data.phone) : undefined,
+    ownerUid: data.ownerUid ? String(data.ownerUid) : undefined,
+    ownerEmail: data.ownerEmail ? String(data.ownerEmail) : undefined,
   };
 }
 
@@ -143,9 +150,16 @@ function mapOrderEntry(id: string, data: Record<string, unknown>): HoodieOrder {
     contact: String(data.contact || ''),
     email: data.email ? String(data.email) : undefined,
     notes: data.notes ? String(data.notes) : undefined,
+    photo: data.photo ? String(data.photo) : undefined,
     status: (data.status as OrderStatus) || 'Pending',
     paymentStatus: data.paymentStatus === 'Paid' ? 'Paid' : 'Due',
     createdAt: toIsoString(data.createdAt),
+    ownerUid: data.ownerUid ? String(data.ownerUid) : undefined,
+    ownerEmail: data.ownerEmail ? String(data.ownerEmail) : undefined,
+    updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+    lastEditedBy: data.lastEditedBy ? String(data.lastEditedBy) : undefined,
+    lastEditedSummary: data.lastEditedSummary ? String(data.lastEditedSummary) : undefined,
+    editCount: typeof data.editCount === 'number' ? data.editCount : undefined,
   };
 }
 
@@ -158,9 +172,14 @@ function mapPublicOrderEntry(id: string, data: Record<string, unknown>): HoodieO
     quantity: Number(data.quantity || 1),
     contact: '',
     notes: data.notes ? String(data.notes) : undefined,
+    photo: data.photo ? String(data.photo) : undefined,
     status: (data.status as OrderStatus) || 'Pending',
     paymentStatus: data.paymentStatus === 'Paid' ? 'Paid' : 'Due',
     createdAt: toIsoString(data.createdAt),
+    ownerUid: data.ownerUid ? String(data.ownerUid) : undefined,
+    updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+    lastEditedSummary: data.lastEditedSummary ? String(data.lastEditedSummary) : undefined,
+    editCount: typeof data.editCount === 'number' ? data.editCount : undefined,
   };
 }
 
@@ -417,6 +436,12 @@ export async function createBatchmateInRtdb(bm: Batchmate): Promise<Batchmate> {
   const superpower = clampStr(bm.superpower, 140);
   const email = clampStr(bm.email, 160);
   const phone = clampStr(bm.phone, 40);
+  const ownerUid = clampStr(bm.ownerUid, 128);
+  const ownerEmail = clampStr(bm.ownerEmail, 160).toLowerCase();
+  const updatedAt = bm.updatedAt ? clampStr(bm.updatedAt, 48) : '';
+  const lastEditedBy = clampStr(bm.lastEditedBy, 160);
+  const lastEditedSummary = clampStr(bm.lastEditedSummary, 240);
+  const editCount = typeof bm.editCount === 'number' && bm.editCount > 0 ? Math.round(bm.editCount) : undefined;
   const nowIso = new Date().toISOString();
   const todayIsoDate = nowIso.slice(0, 10);
   const registeredAt = clampStr(bm.registeredAt || todayIsoDate, 32);
@@ -440,12 +465,17 @@ export async function createBatchmateInRtdb(bm: Batchmate): Promise<Batchmate> {
     ...(birthday ? { birthday } : {}),
     ...(superpower ? { superpower } : {}),
     ...(registeredAt ? { registeredAt } : {}),
+    ...(ownerUid ? { ownerUid } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(lastEditedBy ? { lastEditedBy } : {}),
+    ...(lastEditedSummary ? { lastEditedSummary } : {}),
+    ...(editCount !== undefined ? { editCount } : {}),
     createdAt: createdTimestamp,
   });
 
   await set(ref(rtdb, `batchmates/${id}`), fields);
 
-  if (email || phone) {
+  if (email || phone || ownerUid || ownerEmail) {
     const contactFields = stripUndefined<Record<string, unknown>>({
       batchmateId: id,
       name,
@@ -453,6 +483,8 @@ export async function createBatchmateInRtdb(bm: Batchmate): Promise<Batchmate> {
       group,
       ...(email ? { email } : {}),
       ...(phone ? { phone } : {}),
+      ...(ownerUid ? { ownerUid } : {}),
+      ...(ownerEmail ? { ownerEmail } : {}),
       createdAt: nowIso,
     });
     await set(ref(rtdb, `batchmateContacts/${id}`), contactFields).catch(() => {
@@ -477,6 +509,11 @@ export async function createBatchmateInRtdb(bm: Batchmate): Promise<Batchmate> {
     birthday: birthday || undefined,
     superpower: superpower || undefined,
     registeredAt: registeredAt || undefined,
+    ownerUid: ownerUid || undefined,
+    updatedAt: updatedAt || undefined,
+    lastEditedBy: lastEditedBy || undefined,
+    lastEditedSummary: lastEditedSummary || undefined,
+    editCount,
   };
 }
 
@@ -503,6 +540,11 @@ export async function updateBatchmateInRtdb(bm: Batchmate): Promise<void> {
       ? { photo: bm.photo.trim() && bm.photo.length <= MAX_RTDB_IMAGE_LENGTH ? bm.photo.trim() : '' }
       : {}),
     ...(bm.registeredAt ? { registeredAt: clampStr(bm.registeredAt, 32) } : {}),
+    ...(bm.ownerUid ? { ownerUid: clampStr(bm.ownerUid, 128) } : {}),
+    ...(bm.updatedAt ? { updatedAt: clampStr(bm.updatedAt, 48) } : {}),
+    ...(bm.lastEditedBy !== undefined ? { lastEditedBy: clampStr(bm.lastEditedBy, 160) } : {}),
+    ...(bm.lastEditedSummary !== undefined ? { lastEditedSummary: clampStr(bm.lastEditedSummary, 240) } : {}),
+    ...(typeof bm.editCount === 'number' ? { editCount: Math.max(0, Math.round(bm.editCount)) } : {}),
   });
 
   const targetRef = ref(rtdb, `batchmates/${id}`);
@@ -517,22 +559,57 @@ export async function updateBatchmateInRtdb(bm: Batchmate): Promise<void> {
     });
   }
 
-  if (bm.email !== undefined || bm.phone !== undefined) {
+  if (bm.email !== undefined || bm.phone !== undefined || bm.ownerUid || bm.ownerEmail) {
     const contactRef = ref(rtdb, `batchmateContacts/${id}`);
     const contactPayload = stripUndefined<Record<string, unknown>>({
       batchmateId: id,
       name,
       roll,
       group,
-      email: clampStr(bm.email, 160),
-      phone: clampStr(bm.phone, 40),
+      ...(bm.email !== undefined ? { email: clampStr(bm.email, 160) } : {}),
+      ...(bm.phone !== undefined ? { phone: clampStr(bm.phone, 40) } : {}),
+      ...(bm.ownerUid ? { ownerUid: clampStr(bm.ownerUid, 128) } : {}),
+      ...(bm.ownerEmail ? { ownerEmail: clampStr(bm.ownerEmail, 160).toLowerCase() } : {}),
     });
-    const contactSnap = await get(contactRef);
-    if (contactSnap.exists()) {
-      await update(contactRef, contactPayload);
-    } else if (contactPayload.email || contactPayload.phone) {
-      await set(contactRef, { ...contactPayload, createdAt: new Date().toISOString() });
+    try {
+      const contactSnap = await get(contactRef);
+      if (contactSnap.exists()) {
+        await update(contactRef, contactPayload);
+      } else if (contactPayload.email || contactPayload.phone || contactPayload.ownerUid) {
+        await set(contactRef, { ...contactPayload, createdAt: new Date().toISOString() });
+      }
+    } catch {
+      // Fallback create-only if owner has no existing contact node
+      if (contactPayload.email || contactPayload.phone || contactPayload.ownerUid) {
+        await set(contactRef, { ...contactPayload, createdAt: new Date().toISOString() }).catch(() => {});
+      }
     }
+  }
+}
+
+export async function fetchOwnBatchmateContactFromRtdb(id: string): Promise<BatchmateContact | null> {
+  const docId = sanitizeId(id, 'bm');
+  try {
+    const snap = await get(ref(rtdb, `batchmateContacts/${docId}`));
+    if (!snap.exists()) return null;
+    const raw = snap.val();
+    if (!raw || typeof raw !== 'object') return null;
+    return mapBatchmateContactEntry(docId, raw as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchOwnOrderFromRtdb(id: string): Promise<HoodieOrder | null> {
+  const docId = sanitizeId(id, 'RCS');
+  try {
+    const snap = await get(ref(rtdb, `orders/${docId}`));
+    if (!snap.exists()) return null;
+    const raw = snap.val();
+    if (!raw || typeof raw !== 'object') return null;
+    return mapOrderEntry(docId, raw as Record<string, unknown>);
+  } catch {
+    return null;
   }
 }
 
@@ -554,10 +631,17 @@ export async function createOrderInRtdb(order: HoodieOrder): Promise<HoodieOrder
   const contact = clampStr(order.contact, 100) || 'N/A';
   const email = clampStr(order.email, 160);
   const notes = clampStr(order.notes, 300);
+  const photo = order.photo?.trim() && order.photo.length <= MAX_RTDB_IMAGE_LENGTH ? order.photo.trim() : '';
   const allowedStatuses: OrderStatus[] = ['Pending', 'Confirmed', 'Delivered'];
   const status: OrderStatus = allowedStatuses.includes(order.status) ? order.status : 'Pending';
   const paymentStatus: PaymentStatus = order.paymentStatus === 'Paid' ? 'Paid' : 'Due';
   const createdAt = order.createdAt || new Date().toISOString();
+  const ownerUid = clampStr(order.ownerUid, 128);
+  const ownerEmail = clampStr(order.ownerEmail, 160).toLowerCase();
+  const updatedAt = order.updatedAt ? clampStr(order.updatedAt, 48) : '';
+  const lastEditedBy = clampStr(order.lastEditedBy, 160);
+  const lastEditedSummary = clampStr(order.lastEditedSummary, 240);
+  const editCount = typeof order.editCount === 'number' && order.editCount > 0 ? Math.round(order.editCount) : undefined;
 
   await Promise.all([
     set(
@@ -571,6 +655,13 @@ export async function createOrderInRtdb(order: HoodieOrder): Promise<HoodieOrder
         contact,
         ...(email ? { email } : {}),
         ...(notes ? { notes } : {}),
+        ...(photo ? { photo } : {}),
+        ...(ownerUid ? { ownerUid } : {}),
+        ...(ownerEmail ? { ownerEmail } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
+        ...(lastEditedBy ? { lastEditedBy } : {}),
+        ...(lastEditedSummary ? { lastEditedSummary } : {}),
+        ...(editCount !== undefined ? { editCount } : {}),
         status,
         paymentStatus,
         createdAt,
@@ -585,6 +676,11 @@ export async function createOrderInRtdb(order: HoodieOrder): Promise<HoodieOrder
         size,
         quantity,
         ...(notes ? { notes } : {}),
+        ...(photo ? { photo } : {}),
+        ...(ownerUid ? { ownerUid } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
+        ...(lastEditedSummary ? { lastEditedSummary } : {}),
+        ...(editCount !== undefined ? { editCount } : {}),
         status,
         paymentStatus,
         createdAt,
@@ -601,9 +697,16 @@ export async function createOrderInRtdb(order: HoodieOrder): Promise<HoodieOrder
     contact,
     email: email || undefined,
     notes: notes || undefined,
+    photo: photo || undefined,
     status,
     paymentStatus,
     createdAt,
+    ownerUid: ownerUid || undefined,
+    ownerEmail: ownerEmail || undefined,
+    updatedAt: updatedAt || undefined,
+    lastEditedBy: lastEditedBy || undefined,
+    lastEditedSummary: lastEditedSummary || undefined,
+    editCount,
   };
 }
 
@@ -611,7 +714,25 @@ export async function updateOrderStatusInRtdb(
   id: string,
   status: OrderStatus,
   notes?: string,
-  extra?: Partial<Pick<HoodieOrder, 'customerName' | 'roll' | 'size' | 'quantity' | 'contact' | 'email' | 'paymentStatus'>>
+  extra?: Partial<
+    Pick<
+      HoodieOrder,
+      | 'customerName'
+      | 'roll'
+      | 'size'
+      | 'quantity'
+      | 'contact'
+      | 'email'
+      | 'paymentStatus'
+      | 'photo'
+      | 'ownerUid'
+      | 'ownerEmail'
+      | 'updatedAt'
+      | 'lastEditedBy'
+      | 'lastEditedSummary'
+      | 'editCount'
+    >
+  >
 ): Promise<void> {
   const docId = sanitizeId(id, 'RCS');
   const allowedStatuses: OrderStatus[] = ['Pending', 'Confirmed', 'Delivered'];
@@ -651,9 +772,41 @@ export async function updateOrderStatusInRtdb(
   if (extra?.email !== undefined) {
     payload.email = clampStr(extra.email, 160);
   }
+  if (extra?.photo !== undefined) {
+    const safePhoto =
+      extra.photo && extra.photo.trim().length <= MAX_RTDB_IMAGE_LENGTH ? extra.photo.trim() : '';
+    payload.photo = safePhoto;
+    publicPayload.photo = safePhoto;
+  }
   if (extra?.paymentStatus === 'Paid' || extra?.paymentStatus === 'Due') {
     payload.paymentStatus = extra.paymentStatus;
     publicPayload.paymentStatus = extra.paymentStatus;
+  }
+  if (extra?.ownerUid) {
+    const safeUid = clampStr(extra.ownerUid, 128);
+    payload.ownerUid = safeUid;
+    publicPayload.ownerUid = safeUid;
+  }
+  if (extra?.ownerEmail) {
+    payload.ownerEmail = clampStr(extra.ownerEmail, 160).toLowerCase();
+  }
+  if (extra?.updatedAt) {
+    const safeUpdated = clampStr(extra.updatedAt, 48);
+    payload.updatedAt = safeUpdated;
+    publicPayload.updatedAt = safeUpdated;
+  }
+  if (extra?.lastEditedBy !== undefined) {
+    payload.lastEditedBy = clampStr(extra.lastEditedBy, 160);
+  }
+  if (extra?.lastEditedSummary !== undefined) {
+    const safeSummary = clampStr(extra.lastEditedSummary, 240);
+    payload.lastEditedSummary = safeSummary;
+    publicPayload.lastEditedSummary = safeSummary;
+  }
+  if (typeof extra?.editCount === 'number') {
+    const safeCount = Math.max(0, Math.round(extra.editCount));
+    payload.editCount = safeCount;
+    publicPayload.editCount = safeCount;
   }
 
   const orderRef = ref(rtdb, `orders/${docId}`);
@@ -673,6 +826,12 @@ export async function updateOrderStatusInRtdb(
           : base.notes
             ? String(base.notes)
             : '';
+      const mergedPhoto =
+        publicPayload.photo !== undefined
+          ? String(publicPayload.photo)
+          : base.photo
+            ? String(base.photo)
+            : '';
       await set(
         pubRef,
         stripUndefined({
@@ -682,6 +841,19 @@ export async function updateOrderStatusInRtdb(
           size: (publicPayload.size || base.size || 'L') as HoodieOrder['size'],
           quantity: Number(publicPayload.quantity || base.quantity || 1),
           ...(mergedNotes ? { notes: mergedNotes } : {}),
+          ...(mergedPhoto ? { photo: mergedPhoto } : {}),
+          ...(publicPayload.ownerUid || base.ownerUid
+            ? { ownerUid: String(publicPayload.ownerUid || base.ownerUid) }
+            : {}),
+          ...(publicPayload.updatedAt || base.updatedAt
+            ? { updatedAt: String(publicPayload.updatedAt || base.updatedAt) }
+            : {}),
+          ...(publicPayload.lastEditedSummary || base.lastEditedSummary
+            ? { lastEditedSummary: String(publicPayload.lastEditedSummary || base.lastEditedSummary) }
+            : {}),
+          ...(typeof (publicPayload.editCount ?? base.editCount) === 'number'
+            ? { editCount: Number(publicPayload.editCount ?? base.editCount) }
+            : {}),
           status: safeStatus,
           paymentStatus: (publicPayload.paymentStatus || base.paymentStatus || 'Due') as PaymentStatus,
           createdAt: String(base.createdAt || new Date().toISOString()),
@@ -960,14 +1132,18 @@ export async function syncPortalStateInRtdb(nextState: PortalState, replaceColle
     const keepNoticeIds = new Set((nextState.notices || []).map((n) => sanitizeId(n.id, 'notice')));
     const keepGalleryIds = new Set(nextState.gallery.map((g) => sanitizeId(g.id, 'gal')));
     const keepTeamIds = new Set((nextState.adminTeam || []).map((m) => sanitizeId(m.id, 'admin')));
+    const keepOrderIds = new Set((nextState.orders || []).map((o) => sanitizeId(o.id, 'RCS').slice(0, 32)));
 
-    const [bmSnap, contactSnap, noticeSnap, gallerySnap, adminTeamSnap] = await Promise.all([
-      get(ref(rtdb, 'batchmates')),
-      get(ref(rtdb, 'batchmateContacts')),
-      get(ref(rtdb, 'notices')),
-      get(ref(rtdb, 'gallery')),
-      get(ref(rtdb, 'adminTeam')),
-    ]);
+    const [bmSnap, contactSnap, noticeSnap, gallerySnap, adminTeamSnap, ordersSnap, pubOrdersSnap] =
+      await Promise.all([
+        get(ref(rtdb, 'batchmates')),
+        get(ref(rtdb, 'batchmateContacts')),
+        get(ref(rtdb, 'notices')),
+        get(ref(rtdb, 'gallery')),
+        get(ref(rtdb, 'adminTeam')),
+        get(ref(rtdb, 'orders')),
+        get(ref(rtdb, 'publicHoodieOrders')),
+      ]);
 
     await Promise.all([
       ...snapshotToEntries(bmSnap)
@@ -985,6 +1161,12 @@ export async function syncPortalStateInRtdb(nextState: PortalState, replaceColle
       ...snapshotToEntries(adminTeamSnap)
         .filter((e) => !keepTeamIds.has(e.id))
         .map((e) => remove(ref(rtdb, `adminTeam/${e.id}`))),
+      ...snapshotToEntries(ordersSnap)
+        .filter((e) => !keepOrderIds.has(e.id))
+        .map((e) => remove(ref(rtdb, `orders/${e.id}`))),
+      ...snapshotToEntries(pubOrdersSnap)
+        .filter((e) => !keepOrderIds.has(e.id))
+        .map((e) => remove(ref(rtdb, `publicHoodieOrders/${e.id}`))),
     ]);
   }
 }

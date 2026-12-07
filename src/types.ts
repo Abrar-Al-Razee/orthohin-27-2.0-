@@ -41,9 +41,15 @@ export interface Batchmate {
   birthday?: string;
   superpower?: string;
   registeredAt?: string;
-  // Hydrated strictly for authenticated admin views (stored separately in batchmateContacts)
+  ownerUid?: string;
+  updatedAt?: string;
+  lastEditedBy?: string;
+  lastEditedSummary?: string;
+  editCount?: number;
+  // Hydrated strictly for authenticated admin or record owner (stored separately in batchmateContacts)
   email?: string;
   phone?: string;
+  ownerEmail?: string;
 }
 
 export interface BatchmateContact {
@@ -51,6 +57,8 @@ export interface BatchmateContact {
   batchmateId: string;
   email?: string;
   phone?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
 }
 
 export interface GalleryItem {
@@ -84,9 +92,16 @@ export interface HoodieOrder {
   contact: string;
   email?: string;
   notes?: string;
+  photo?: string;
   status: OrderStatus;
   paymentStatus?: PaymentStatus;
   createdAt: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  updatedAt?: string;
+  lastEditedBy?: string;
+  lastEditedSummary?: string;
+  editCount?: number;
 }
 
 export interface HoodieConfig {

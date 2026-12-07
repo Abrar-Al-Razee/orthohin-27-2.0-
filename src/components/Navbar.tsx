@@ -1,15 +1,24 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { User } from 'firebase/auth';
 import { motion } from 'motion/react';
-import { ArrowRight, Megaphone, Menu, Moon, Sun, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, Edit3, LogOut, Megaphone, Menu, Moon, Shield, Sun, X } from 'lucide-react';
 import type { BatchNotice, SiteConfig, ViewMode } from '../types';
 import type { ThemeMode } from '../utils/theme';
-import { SITE_LOGO_SRC } from '../utils/storage';
+import { getInitials, SITE_LOGO_SRC } from '../utils/storage';
+import { GoogleGIcon } from './EditSubmissionModals';
 
 interface NavbarProps {
   activeView: ViewMode;
   siteConfig?: SiteConfig;
   notices?: BatchNotice[];
   theme: ThemeMode;
+  authUser?: User | null;
+  isAuthSigningIn?: boolean;
+  isFirebaseAdmin?: boolean;
+  mySubmissionCount?: number;
+  onGoogleSignIn?: () => void;
+  onGoogleSignOut?: () => void;
+  onOpenMySubmissions?: () => void;
   onToggleTheme: () => void;
   onNavigate: (view: ViewMode, sectionId?: string) => void;
   onOpenRegister: () => void;
@@ -20,11 +29,38 @@ export function Navbar({
   siteConfig,
   notices = [],
   theme,
+  authUser = null,
+  isAuthSigningIn = false,
+  isFirebaseAdmin = false,
+  mySubmissionCount = 0,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onOpenMySubmissions,
   onToggleTheme,
   onNavigate,
   onOpenRegister,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [accountMenuOpen]);
 
   const brandName = siteConfig?.brandName || 'ORTHOHIN';
   const brandAccent = siteConfig?.brandAccent ?? "'27";
@@ -209,34 +245,131 @@ export function Navbar({
           )}
         </nav>
 
-        {/* Zone 3: Theme Switcher & Primary Action */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Theme Switcher, Google Auth & Primary Action */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onToggleTheme}
             aria-label={isDark ? 'Switch to high-contrast light mode' : 'Switch to dark mode'}
             aria-pressed={!isDark}
             title={isDark ? 'Switch to High-Contrast Light Mode' : 'Switch to Dark Mode'}
-            className="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-400 dark:border-zinc-700 text-zinc-950 dark:text-zinc-100 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-400 dark:border-zinc-700 text-zinc-950 dark:text-zinc-100 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           >
             {isDark ? (
               <>
                 <Sun className="w-4 h-4 text-amber-400" />
-                <span className="hidden lg:inline">Light</span>
+                <span className="hidden xl:inline">Light</span>
               </>
             ) : (
               <>
                 <Moon className="w-4 h-4 text-zinc-900" />
-                <span className="hidden lg:inline">Dark</span>
+                <span className="hidden xl:inline">Dark</span>
               </>
             )}
           </button>
+
+          {authUser ? (
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                aria-expanded={accountMenuOpen}
+                aria-label="Account menu"
+                className="inline-flex items-center gap-2 h-10 pl-1.5 pr-2.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-400 dark:border-zinc-700 text-zinc-950 dark:text-zinc-100 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                {authUser.photoURL ? (
+                  <img
+                    src={authUser.photoURL}
+                    alt={authUser.displayName || 'Account'}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-md object-cover border border-zinc-300 dark:border-zinc-700 shrink-0"
+                  />
+                ) : (
+                  <span className="w-7 h-7 rounded-md bg-rose-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                    {getInitials(authUser.displayName || authUser.email || 'U')}
+                  </span>
+                )}
+                <span className="hidden sm:inline max-w-[92px] truncate">
+                  {(authUser.displayName || authUser.email || 'Account').split(' ')[0]}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 rounded-xl bg-white dark:bg-[#111116] border border-zinc-300 dark:border-zinc-800 shadow-2xl p-1.5 z-50">
+                  <div className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 mb-1">
+                    <p className="text-xs font-bold text-zinc-950 dark:text-white truncate">
+                      {authUser.displayName || 'Signed-in Member'}
+                    </p>
+                    <p className="text-[11px] font-mono text-zinc-500 truncate">{authUser.email}</p>
+                  </div>
+                  {onOpenMySubmissions && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenMySubmissions();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-zinc-900 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Edit3 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                        My Submissions
+                      </span>
+                      <span className="font-mono text-[11px] font-bold text-rose-700 dark:text-rose-400">
+                        {mySubmissionCount}
+                      </span>
+                    </button>
+                  )}
+                  {isFirebaseAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        handleNav('admin');
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-zinc-900 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      RCS Admin Control
+                    </button>
+                  )}
+                  {onGoogleSignOut && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onGoogleSignOut();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer mt-0.5"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Sign Out
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            onGoogleSignIn && (
+              <button
+                type="button"
+                disabled={isAuthSigningIn}
+                onClick={onGoogleSignIn}
+                title="Sign in or Sign up directly with Google"
+                className="hidden sm:inline-flex items-center justify-center gap-2 h-10 px-3.5 rounded-lg bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-400 dark:border-zinc-700 text-zinc-950 dark:text-zinc-100 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer disabled:opacity-50"
+              >
+                <GoogleGIcon className="w-4 h-4 shrink-0" />
+                <span>{isAuthSigningIn ? 'Signing in...' : 'Sign In / Up'}</span>
+              </button>
+            )
+          )}
 
           {registrationOpen && (
             <button
               type="button"
               onClick={handleRegisterClick}
-              className="hidden sm:inline-flex items-center justify-center px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 dark:hover:bg-rose-500 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#070709]"
+              className="hidden sm:inline-flex items-center justify-center px-4 lg:px-5 h-10 rounded-lg bg-rose-600 hover:bg-rose-700 dark:hover:bg-rose-500 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#070709]"
             >
               Register
             </button>
@@ -345,8 +478,66 @@ export function Navbar({
               {isDark ? 'Switch to High-Contrast Light' : 'Switch to Dark Mode'}
             </span>
           </button>
-          {registrationOpen && (
-            <div className="pt-2">
+
+          <div className="pt-2 space-y-2 border-t border-zinc-200 dark:border-zinc-800 mt-2">
+            {authUser ? (
+              <>
+                {onOpenMySubmissions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      onOpenMySubmissions();
+                    }}
+                    className="w-full py-2.5 px-4 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-zinc-950 dark:text-white text-sm font-semibold inline-flex items-center justify-between"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Edit3 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                      My Submissions
+                    </span>
+                    <span className="font-mono text-xs text-rose-700 dark:text-rose-400">{mySubmissionCount}</span>
+                  </button>
+                )}
+                {isFirebaseAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleNav('admin')}
+                    className="w-full py-2.5 px-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  >
+                    <Shield className="w-4 h-4" /> RCS Admin Control
+                  </button>
+                )}
+                {onGoogleSignOut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      onGoogleSignOut();
+                    }}
+                    className="w-full py-2.5 px-4 rounded-lg text-rose-700 dark:text-rose-400 text-sm font-medium inline-flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                  >
+                    <LogOut className="w-4 h-4" /> Sign Out ({authUser.email})
+                  </button>
+                )}
+              </>
+            ) : (
+              onGoogleSignIn && (
+                <button
+                  type="button"
+                  disabled={isAuthSigningIn}
+                  onClick={() => {
+                    setMobileOpen(false);
+                    onGoogleSignIn();
+                  }}
+                  className="w-full py-3 px-4 rounded-lg bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-400 dark:border-zinc-700 text-zinc-950 dark:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  <GoogleGIcon className="w-4 h-4" />
+                  {isAuthSigningIn ? 'Signing in...' : 'Continue with Google (Sign In / Up)'}
+                </button>
+              )
+            )}
+
+            {registrationOpen && (
               <button
                 type="button"
                 onClick={handleRegisterClick}
@@ -354,8 +545,8 @@ export function Navbar({
               >
                 Register Now
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </header>

@@ -1,25 +1,31 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Download,
+  Edit3,
   FileText,
   Mail,
   Search,
   ShoppingBag,
+  Upload,
   Users,
 } from 'lucide-react';
 import type { Batchmate, HoodieConfig, HoodieOrder } from '../types';
+import { formatEditTimestamp } from '../utils/formatTime';
 import {
   downloadOrderInvoiceHtml,
   downloadOrderInvoicePng,
   formatInvoiceDate,
   getOrderFinancials,
 } from '../utils/invoice';
-import { getInitials, HOODIE_UNIT_PRICE } from '../utils/storage';
+import { compressImage, getInitials, HOODIE_UNIT_PRICE, MAX_IMAGE_DATA_URL_LENGTH } from '../utils/storage';
+import { GoogleGIcon } from './EditSubmissionModals';
 import { Hoodie3DStage, Reveal3D, TiltStage3D } from './Spatial3D';
 
 interface HoodieViewProps {
@@ -27,6 +33,11 @@ interface HoodieViewProps {
   instagramUrl: string;
   publicOrders?: HoodieOrder[];
   batchmates?: Batchmate[];
+  authUser?: User | null;
+  isAuthSigningIn?: boolean;
+  onGoogleSignIn?: () => void;
+  canEditOrder?: (order: HoodieOrder) => boolean;
+  onEditOrder?: (order: HoodieOrder) => void;
   onPlaceOrder: (order: HoodieOrder) => Promise<void> | void;
   onViewBatchmates: () => void;
   onBackHome?: () => void;
@@ -42,6 +53,11 @@ export function HoodieView({
   instagramUrl,
   publicOrders = [],
   batchmates = [],
+  authUser = null,
+  isAuthSigningIn = false,
+  onGoogleSignIn,
+  canEditOrder,
+  onEditOrder,
   onPlaceOrder,
   onViewBatchmates,
   onBackHome,
@@ -54,12 +70,41 @@ export function HoodieView({
   const [contact, setContact] = useState('');
   const [email, setEmail] = useState('');
   const [notes, setNotes] = useState('');
+  const [orderPhoto, setOrderPhoto] = useState('');
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastOrder, setLastOrder] = useState<HoodieOrder | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterFilter, setRosterFilter] = useState<OrderRosterFilter>('All');
+
+  useEffect(() => {
+    if (!authUser) return;
+    if (authUser.displayName) {
+      setCustomerName((prev) => (prev.trim() ? prev : authUser.displayName || ''));
+    }
+    if (authUser.email) {
+      setEmail((prev) => (prev.trim() ? prev : authUser.email || ''));
+    }
+  }, [authUser]);
+
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormError('');
+    setIsProcessingPhoto(true);
+    try {
+      const compressed = await compressImage(file, 1400, MAX_IMAGE_DATA_URL_LENGTH);
+      setOrderPhoto(compressed);
+    } catch {
+      setFormError('Could not process that photo. Please choose a valid JPG or PNG file.');
+    } finally {
+      setIsProcessingPhoto(false);
+      e.target.value = '';
+    }
+  };
 
   const estimatedTotal = quantity * HOODIE_UNIT_PRICE;
 
@@ -135,6 +180,9 @@ export function HoodieView({
       contact: trimmedContact,
       email: trimmedEmail,
       notes: notes.trim() || undefined,
+      photo: orderPhoto || undefined,
+      ownerUid: authUser?.uid || undefined,
+      ownerEmail: authUser?.email?.toLowerCase() || undefined,
       status: 'Pending',
       paymentStatus: 'Due',
       createdAt: new Date().toISOString(),
@@ -145,11 +193,12 @@ export function HoodieView({
     try {
       await onPlaceOrder(order);
       setLastOrder(order);
-      setCustomerName('');
+      setCustomerName(authUser?.displayName || '');
       setRoll('');
       setContact('');
-      setEmail('');
+      setEmail(authUser?.email || '');
       setNotes('');
+      setOrderPhoto('');
       setQuantity(1);
     } catch {
       setFormError('Could not place your direct order right now. Please try again.');
@@ -367,6 +416,94 @@ export function HoodieView({
                 </p>
               ) : (
                 <form onSubmit={handleSubmitOrder} className="space-y-3">
+                  {/* Direct Google Sign-In Banner for self-editing later */}
+                  {onGoogleSignIn && (
+                    authUser ? (
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-500/35 text-[11px] text-emerald-900 dark:text-emerald-200">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="truncate">
+                          Signed in as <strong className="font-mono">{authUser.email}</strong> — you can edit this order anytime.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800">
+                        <span className="text-[11px] text-zinc-700 dark:text-zinc-300">
+                          Sign in with Google to auto-fill &amp; edit your order later
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onGoogleSignIn}
+                          disabled={isAuthSigningIn}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-900 dark:text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                        >
+                          <GoogleGIcon className="w-3.5 h-3.5" />
+                          {isAuthSigningIn ? 'Signing in...' : 'Continue with Google'}
+                        </button>
+                      </div>
+                    )
+                  )}
+
+                  {/* Optional Customer Photo Upload */}
+                  <div className="flex items-center gap-3 p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800">
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 flex items-center justify-center shrink-0">
+                      {orderPhoto ? (
+                        <img
+                          src={orderPhoto}
+                          alt="Order card portrait preview"
+                          className="w-full h-full object-cover object-top"
+                        />
+                      ) : (
+                        <span className="text-xs font-extrabold text-rose-700 dark:text-rose-400">
+                          {getInitials(customerName || 'O27')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-zinc-950 dark:text-white">
+                        Your Photo <span className="text-zinc-500 font-normal">(Optional · up to 3 MB)</span>
+                      </p>
+                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
+                        Shown on your live hoodie order card below
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handlePhotoChange}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current?.click()}
+                        disabled={isProcessingPhoto}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-900 dark:text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {isProcessingPhoto ? (
+                          <>
+                            <Upload className="w-3 h-3 animate-pulse" />
+                            Processing...
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-3 h-3 text-rose-600 dark:text-rose-400" />
+                            {orderPhoto ? 'Change' : 'Upload Photo'}
+                          </>
+                        )}
+                      </button>
+                      {orderPhoto && (
+                        <button
+                          type="button"
+                          onClick={() => setOrderPhoto('')}
+                          className="px-2 py-1.5 text-[11px] font-medium text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   <div>
                     <p className="text-[11px] font-medium text-zinc-700 dark:text-zinc-400 mb-1.5">Select Size</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -462,7 +599,7 @@ export function HoodieView({
 
                   <button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isProcessingPhoto}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
                   >
                     {isSubmitting
@@ -584,7 +721,10 @@ export function HoodieView({
             {filteredPublicOrders.map((order, idx) => {
               const financials = getOrderFinancials(order);
               const matchedPhoto = batchmateAvatarByRoll.get(order.roll.trim().toLowerCase());
+              const avatarPhoto = order.photo || matchedPhoto;
               const isHighlighted = lastOrder?.id === order.id;
+              const editable = Boolean(canEditOrder?.(order) && onEditOrder);
+              const isDelivered = order.status === 'Delivered';
 
               return (
                 <Reveal3D key={order.id} delay={Math.min(idx * 0.04, 0.2)}>
@@ -600,9 +740,9 @@ export function HoodieView({
                     {/* Top Row: Avatar + Name + Roll + Order ID */}
                     <div className="flex items-start gap-3.5">
                       <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 flex items-center justify-center shrink-0">
-                        {matchedPhoto ? (
+                        {avatarPhoto ? (
                           <img
-                            src={matchedPhoto}
+                            src={avatarPhoto}
                             alt={order.customerName}
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover object-top"
@@ -667,15 +807,23 @@ export function HoodieView({
                     )}
 
                     {/* Clean typographic metadata strip */}
-                    <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-500">
-                      <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                        Order: {order.status}
-                      </span>
-                      <span className="font-mono">{formatInvoiceDate(order.createdAt)}</span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-500">
+                        <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                          Order: {order.status}
+                        </span>
+                        <span className="font-mono">{formatInvoiceDate(order.createdAt)}</span>
+                      </div>
+                      {order.updatedAt && (
+                        <p className="text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
+                          Edited {formatEditTimestamp(order.updatedAt)}
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  {/* Invoice Download Actions */}
+                  {/* Invoice Download & Self-Edit Actions */}
                   <div className="flex items-center gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800/80">
                     <button
                       type="button"
@@ -683,7 +831,7 @@ export function HoodieView({
                       className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 dark:hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Download Invoice
+                      Invoice
                     </button>
                     <button
                       type="button"
@@ -694,6 +842,18 @@ export function HoodieView({
                       <FileText className="w-3.5 h-3.5" />
                       Slip
                     </button>
+                    {editable && onEditOrder && (
+                      <button
+                        type="button"
+                        disabled={isDelivered}
+                        onClick={() => onEditOrder(order)}
+                        title={isDelivered ? 'Delivered orders cannot be edited' : 'Edit your hoodie order'}
+                        className="py-2 px-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                        Edit
+                      </button>
+                    )}
                   </div>
                 </article>
                   </TiltStage3D>
